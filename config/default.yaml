@@ -109,6 +109,17 @@ stealth:
   timezone: ''   # e.g. Asia/Tokyo
   locale: ''     # e.g. ja-JP
 
+  # puppeteer-extra-plugin-stealth was built for headless Chromium with no GPU.
+  # These two evasions replace real hardware values with fixed fakes, which on a
+  # real headful Chrome is itself the tell: webgl.vendor reports an Apple GPU
+  # ("Intel Inc." / "Intel Iris OpenGL Engine") from a Win32 platform, and
+  # hardwareConcurrency pins 4 cores on any machine. fingerprint.com identified
+  # this build as `puppeteer_stealth` on exactly those signals.
+  stealth_plugin: true
+  disabled_evasions:
+    - webgl.vendor
+    - navigator.hardwareConcurrency
+
   # Evaluate-path hardening. Verified against bot-detector.rebrowser.net.
   # cloak_evaluate strips the `pptr:evaluate;<local script path>` marker that
   # puppeteer stamps on every evaluated function and that any page can read out

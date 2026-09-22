@@ -99,6 +99,50 @@ describe('auditFingerprint', () => {
         expect(ids(report)).toContain('webgl-software');
     });
 
+    it('flags the stealth plugin WebGL constant', async () => {
+        // fingerprint.com identified a build as puppeteer_stealth from exactly
+        // this pair while auditFingerprint reported "no known leaks".
+        const report = await auditFingerprint(
+            fakePage(cleanRaw({ webgl: { vendor: 'Intel Inc.', renderer: 'Intel Iris OpenGL Engine' } }))
+        );
+        expect(ids(report)).toContain('webgl-stealth-constant');
+    });
+
+    it('flags a macOS GPU string on a Windows browser', async () => {
+        const report = await auditFingerprint(
+            fakePage(cleanRaw({ webgl: { vendor: 'Intel Inc.', renderer: 'Intel Iris OpenGL Engine' } }))
+        );
+        expect(ids(report)).toContain('webgl-platform-mismatch');
+    });
+
+    it('accepts a genuine Windows ANGLE renderer', async () => {
+        const report = await auditFingerprint(
+            fakePage(cleanRaw({
+                webgl: {
+                    vendor: 'Google Inc. (Intel)',
+                    renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)',
+                },
+            }))
+        );
+        expect(ids(report)).not.toContain('webgl-platform-mismatch');
+        expect(ids(report)).not.toContain('webgl-stealth-constant');
+    });
+
+    it('flags a spoofed core count against the real machine', async () => {
+        const report = await auditFingerprint(fakePage(cleanRaw({ hardwareConcurrency: 4 })), { cores: 16 });
+        expect(ids(report)).toContain('hardware-concurrency-mismatch');
+    });
+
+    it('does not flag a matching core count', async () => {
+        const report = await auditFingerprint(fakePage(cleanRaw({ hardwareConcurrency: 16 })), { cores: 16 });
+        expect(ids(report)).not.toContain('hardware-concurrency-mismatch');
+    });
+
+    it('skips the core check when the host count is unknown', async () => {
+        const report = await auditFingerprint(fakePage(cleanRaw({ hardwareConcurrency: 4 })));
+        expect(ids(report)).not.toContain('hardware-concurrency-mismatch');
+    });
+
     it('flags a UA / Client Hints platform disagreement', async () => {
         const report = await auditFingerprint(
             fakePage(cleanRaw({ uaData: { platform: 'macOS', mobile: false, brands: ['Chromium/131'] } }))
