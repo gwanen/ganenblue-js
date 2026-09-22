@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Notification, screen } from "electron";
+import { app, BrowserWindow, ipcMain, Notification, screen, powerSaveBlocker } from "electron";
 import path from "path";
 import { fileURLToPath } from "url";
 import { readFileSync, writeFileSync, existsSync } from "fs";
@@ -41,8 +41,10 @@ function getInstance(profileId) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 450,
-    height: 700,
+    width: 520,
+    height: 720,
+    minWidth: 260,
+    minHeight: 520,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -75,12 +77,23 @@ app.whenReady().then(() => {
   createWindow();
   memoryWatchdog.start();
 
+  // Keeps the OS from suspending the app while the screen is locked — suspension
+  // is what kills the Chrome renderer and detaches Puppeteer's frame.
+  try {
+    powerSaveBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+    logger.info("[System] Power save blocker active (survives screen lock)");
+  } catch (e) {
+    logger.warn(`[System] Power save blocker unavailable: ${e.message}`);
+  }
+
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
     }
   });
 });
+
+let powerSaveBlockerId = null;
 
 // --- Stats Updater Loop ---
 let statsInterval = null;
@@ -201,6 +214,11 @@ const createStatsCallback = (profileId, instance) => (stats) => {
 app.on("before-quit", () => {
   stopStatsUpdater();
   memoryWatchdog.stop();
+
+  if (powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+    powerSaveBlocker.stop(powerSaveBlockerId);
+    powerSaveBlockerId = null;
+  }
 });
 
 app.on("window-all-closed", async () => {
@@ -336,6 +354,7 @@ ipcMain.handle("bot:start", async (event, profileId, settings) => {
         skillRefresh: isFreeQuest ? false : settings.skillRefresh,
         preBattleAutoAttack: settings.preBattleAutoAttack ? "one-touch" : "off",
         turboMode: settings.turboMode,
+        onRecover: () => instance.browser.recoverPage(),
         profileId: profileId,
       });
     } else if (botMode === "replicard") {
@@ -352,6 +371,7 @@ ipcMain.handle("bot:start", async (event, profileId, settings) => {
         preBattleAutoAttack: settings.preBattleAutoAttack ? "one-touch" : "off",
         turboMode: settings.turboMode,
         isReplicard: true,
+        onRecover: () => instance.browser.recoverPage(),
         profileId: profileId,
       });
     } else if (botMode === "xeno_replicard") {
@@ -370,6 +390,7 @@ ipcMain.handle("bot:start", async (event, profileId, settings) => {
         isReplicard: true,
         isXeno: true,
         zoneId: settings.zoneId,
+        onRecover: () => instance.browser.recoverPage(),
         profileId: profileId,
       });
     } else if (botMode === "raid") {
@@ -388,6 +409,7 @@ ipcMain.handle("bot:start", async (event, profileId, settings) => {
         preBattleAutoAttack: settings.preBattleAutoAttack ? "one-touch" : "off",
         refreshOnStart: settings.refreshOnStart,
         turboMode: settings.turboMode,
+        onRecover: () => instance.browser.recoverPage(),
         profileId: profileId,
       });
     } else if (botMode === "auto_quest") {
@@ -395,6 +417,7 @@ ipcMain.handle("bot:start", async (event, profileId, settings) => {
         onBattleEnd: createStatsCallback(profileId, instance),
         blockResources: settings.blockResources,
         turboMode: settings.turboMode,
+        onRecover: () => instance.browser.recoverPage(),
         profileId: profileId,
       });
     } else if (botMode === "daily") {
@@ -404,6 +427,7 @@ ipcMain.handle("bot:start", async (event, profileId, settings) => {
         onBattleEnd: createStatsCallback(profileId, instance),
         blockResources: settings.blockResources,
         turboMode: settings.turboMode,
+        onRecover: () => instance.browser.recoverPage(),
         profileId: profileId,
       });
     } else if (botMode === "skip") {
@@ -413,6 +437,7 @@ ipcMain.handle("bot:start", async (event, profileId, settings) => {
         blockResources: settings.blockResources,
         onBattleEnd: createStatsCallback(profileId, instance),
         turboMode: settings.turboMode,
+        onRecover: () => instance.browser.recoverPage(),
         profileId: profileId,
       });
     } else {
@@ -547,12 +572,17 @@ ipcMain.handle("daily:list", () => {
   };
 });
 
+// Null width/height keeps the current dimension. Never shrinks past the
+// window minimums, so a toggle can't strand the UI at an unusable size.
 ipcMain.handle("app:resize-window", async (event, width, height) => {
-  if (mainWindow) {
-    mainWindow.setSize(width, height);
-    return { success: true };
-  }
-  return { success: false };
+  if (!mainWindow) return { success: false };
+  const [curW, curH] = mainWindow.getSize();
+  const [minW, minH] = mainWindow.getMinimumSize();
+  mainWindow.setSize(
+    Math.max(minW, width || curW),
+    Math.max(minH, height || curH),
+  );
+  return { success: true };
 });
 
 ipcMain.handle("credentials:save", async (event, profileId, credentials) => {

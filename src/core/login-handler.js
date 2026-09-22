@@ -159,6 +159,35 @@ class LoginHandler {
     }
 
     /**
+     * Scans every open tab for the credential form and returns the page holding it.
+     * The Mobage redirect lands in a new tab or the current one depending on timing,
+     * so the form itself — not the navigation event — decides which page we drive.
+     * @param {number} timeoutMs - Total time to keep polling.
+     * @returns {Promise<import('puppeteer').Page|null>}
+     * @private
+     */
+    async findLoginPage(timeoutMs = 45000) {
+        const browser = this.page.browser();
+        const deadline = Date.now() + timeoutMs;
+
+        while (Date.now() < deadline) {
+            const pages = await browser.pages().catch(() => []);
+            for (const page of pages) {
+                if (page.isClosed()) continue;
+                // Mid-navigation pages throw on evaluate; treat as "not it yet"
+                const handle = await page.$(this.selectors.emailField).catch(() => null);
+                if (handle) {
+                    await handle.dispose().catch(() => {});
+                    return page;
+                }
+            }
+            await sleep(500);
+        }
+
+        return null;
+    }
+
+    /**
      * Handles credential entry on the Mobage platform login page.
      * Includes automated retry logic and DOM fallback for input reliability.
      * @param {object} credentials - Mobage login credentials.
@@ -170,20 +199,25 @@ class LoginHandler {
         try {
             this.logger.info('[Auth] Awaiting platform interface load');
 
-            // Retry once — if waitForSelector fires mid-navigation the context is destroyed
-            for (let attempt = 1; attempt <= 2; attempt++) {
-                try {
-                    await this.page.waitForSelector(this.selectors.emailField, {
-                        visible: true,
-                        timeout: 30000
-                    });
-                    break;
-                } catch (e) {
-                    if (attempt === 2) throw e;
-                    this.logger.debug(`[Auth] Email field wait failed (attempt ${attempt}), retrying after nav settle...`);
-                    await sleep(2000);
-                }
+            const loginPage = await this.findLoginPage(45000);
+            if (!loginPage) {
+                const urls = await this.page.browser().pages()
+                    .then(pages => pages.map(p => p.url()).join(', '))
+                    .catch(() => 'unavailable');
+                throw new Error(`Credential form not found in any tab (open: ${urls})`);
             }
+
+            if (loginPage !== this.page) {
+                this.page = loginPage;
+                this.logger.info('[Auth] State: Switched to tab holding the credential form');
+            }
+
+            await this.page.bringToFront().catch(() => {});
+            // Field exists — now make sure it is actually interactable
+            await this.page.waitForSelector(this.selectors.emailField, {
+                visible: true,
+                timeout: 15000
+            });
 
             this.logger.info('[Auth] State: Platform interface ready');
             await sleep(3000);
@@ -248,6 +282,18 @@ class LoginHandler {
 
             await fillField(this.selectors.passwordField, credentials.password, 'password');
             await sleep(1000);
+
+            // The submit button carries `is-disabled` until the invisible reCAPTCHA
+            // resolves its token; clicking before that is a silent no-op.
+            try {
+                await this.page.waitForFunction((sel) => {
+                    const el = document.querySelector(sel);
+                    return el && !el.classList.contains('is-disabled') && !el.disabled;
+                }, { timeout: 30000, polling: 500 }, this.selectors.submitButton);
+                this.logger.info('[Login] Submit button enabled (reCAPTCHA cleared)');
+            } catch (_) {
+                this.logger.warn('[Login] Submit button still disabled after 30s — clicking anyway');
+            }
 
             const loginButton = await this.page.$(this.selectors.submitButton);
             if (loginButton) {

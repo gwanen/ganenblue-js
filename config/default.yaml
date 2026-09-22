@@ -62,7 +62,15 @@ daily:
       enabled: true
 
 browser:
-  browser_type: 'chromium' # chromium or edge
+  # chromium | chrome | edge | brave | firefox
+  #
+  # 'chrome' uses the locally installed, auto-updating Google Chrome instead of
+  # the Chromium puppeteer ships with. That bundled build lags real stable by
+  # several major versions (145 vs 153 at the time of writing), and a browser
+  # that stale is a weak but free signal. Falls back to Chromium if not found.
+  # The bot still launches with its own isolated profile directory, so the
+  # personal Chrome profile, its cookies and its sessions are never touched.
+  browser_type: 'chrome'
   headless: false
   width: 1920
   height: 1080
@@ -81,8 +89,77 @@ combat:
 
 stealth:
   randomize_viewport: true
-  randomize_user_agent: true
-  block_resources: false  # Block images/css for speed
+
+  # real   = use the launched browser's own UA, with the "HeadlessChrome" marker
+  #          stripped. Client Hints, navigator.platform and the WebGL renderer
+  #          all keep agreeing with it. This is the safe default.
+  # random = draw a UA from the user-agents dataset (same engine family only).
+  #          Client Hints metadata is rebuilt to match, but the underlying GPU,
+  #          fonts and screen still belong to this machine, so a mismatch is
+  #          still possible. Only useful behind a matching proxy.
+  user_agent_mode: real
+  randomize_user_agent: false  # legacy alias for user_agent_mode: random
+
+  # Log what an anti-bot script would see (webdriver flag, UA/Client-Hints
+  # disagreements, SwiftShader renderer, driver globals) once per launch.
+  audit_fingerprint: true
+
+  # Align these with the exit IP when running through a proxy. Leave empty to
+  # keep the host machine's values.
+  timezone: ''   # e.g. Asia/Tokyo
+  locale: ''     # e.g. ja-JP
+
+  # Evaluate-path hardening. Verified against bot-detector.rebrowser.net.
+  # cloak_evaluate strips the `pptr:evaluate;<local script path>` marker that
+  # puppeteer stamps on every evaluated function and that any page can read out
+  # of an Error stack — it leaks both the automation and this machine's paths.
+  # isolated_evaluate runs page.evaluate in the isolated realm, so a page that
+  # hooks DOM methods cannot see the bot call them. DOM and window.location are
+  # shared either way; set false if evaluated code ever needs game JS globals.
+  cloak_evaluate: true
+  isolated_evaluate: true
+  eval_source_url: ''        # '' shows as <anonymous>, like ordinary inline script
+
+  block_resources: false     # Enable request interception (trackers always blocked)
+  block_game_assets: false   # Also drop the game's own images/media/fonts.
+                             # Faster, but the game server sees a client that
+                             # fetches battle JSON and never the sprites.
+
+# Session cadence. Fingerprints get you past the first request; cadence is what
+# gets scored over hours. Ranges are [min, max] and are sampled per occurrence.
+pacing:
+  enabled: true
+  micro_break_every_runs: [4, 9]
+  micro_break_ms: [1500, 7000]
+  long_break_every_runs: [35, 70]
+  long_break_ms: [90000, 420000]
+  fatigue_max: 1.35              # delays stretch toward this over ~4h
+  session_soft_cap_minutes: 0    # 0 = no cap; warns (and stops, if enabled below)
+  stop_at_soft_cap: false
+  captcha_cooldown_ms: 600000    # suggested wait after a human clears a CAPTCHA
+
+  # Global slow-down. Multiplies the default pauses around every click.
+  # 1.0 = unchanged, 2.0 = twice as slow. Explicit per-call delays (the ones
+  # racing a network response) are left alone.
+  speed_scale: 1.0
+
+raid:
+  # Randomized gap between assist-list refreshes, in ms, as [min, max].
+  # The list is otherwise polled as fast as the loop allows whenever no matching
+  # raid is on screen — the single most server-visible behaviour in the bot.
+  #
+  # Each gap is drawn separately and right-skewed inside the window (most are
+  # near the low end), because a constant interval is still a metronome. Set
+  # [0, 0] to disable and poll at full speed.
+  refresh_interval_ms: [2500, 9000]
+
+  # Chance that a refresh instead lingers, as someone reading the list would.
+  refresh_linger_chance: 0.08
+  refresh_linger_multiplier: [2, 4]
+
+  # Legacy: a bare floor with no randomization. Used only when
+  # refresh_interval_ms is absent. Prefer the range above.
+  min_refresh_interval_ms: 0
   
 logging:
   level: info  # debug | info | warn | error
@@ -92,6 +169,11 @@ logging:
 screenshots:
   on_error: true
   directory: screenshots/
+
+# Frame-detach recovery. A detached Frame (screen lock, renderer crash, tab
+# discard) can never be reattached, so the bot rebinds to a fresh page instead.
+recovery:
+  max_attempts: 5   # Rebinds allowed per bot session before giving up
 
 timeouts:
   page_load: 30000

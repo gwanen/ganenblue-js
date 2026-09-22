@@ -3,7 +3,7 @@ import { sleep, randomDelay } from '../utils/random.js';
 import { createScopedLogger } from '../utils/logger.js';
 import config from '../utils/config.js';
 import notifier from '../utils/notifier.js';
-import { applyPerformanceOptions, computeRate } from './bot-common.js';
+import { applyPerformanceOptions, computeRate, recoverIfDetached } from './bot-common.js';
 
 /**
  * Automates the post-battle "Skip" sequence for Nightmare/Quest repetitions.
@@ -25,6 +25,7 @@ class SkipBot {
         this.runsCompleted = 0;
         this.isRunning = false;
         this.isPaused = false;
+        this.pauseReason = null;
         this.startTime = null;
         this.lastRunTime = 0;
         this.fastRefresh = options.fastRefresh || false;
@@ -59,6 +60,8 @@ class SkipBot {
                 try {
                     success = await this.runSingleSkip();
                 } catch (cycleError) {
+                    if (await recoverIfDetached(this, cycleError)) continue;
+
                     if (this.controller.isNetworkError(cycleError)) {
                         this.logger.warn(`[Skip] Transient error during cycle. Retrying: ${cycleError.message}`);
                         await sleep(500);
@@ -166,13 +169,15 @@ class SkipBot {
         return true;
     }
 
-    pause() {
+    pause(reason) {
         this.isPaused = true;
+        this.pauseReason = reason || 'Paused';
         this.logger.info('[Skip] Bot paused');
     }
 
     resume() {
         this.isPaused = false;
+        this.pauseReason = null;
         this.logger.info('[Skip] Bot resumed');
     }
 
@@ -193,6 +198,7 @@ class SkipBot {
             completedQuests: this.runsCompleted,
             isRunning: this.isRunning,
             isPaused: this.isPaused,
+            pauseReason: this.pauseReason || null,
             startTime: this.startTime,
             avgBattleTime: this.lastRunTime,
             avgTurns: 0,

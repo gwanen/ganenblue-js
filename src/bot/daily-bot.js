@@ -8,13 +8,18 @@ import {
   computeRate,
   checkBattleCaptcha,
   parseRewardChests,
+  recoverIfDetached,
 } from "./bot-common.js";
 
 const START_BUTTON = ".btn-usual-ok.se-quest-start";
 const FALLBACK_BUTTON = ".btn-usual-ok";
-// Error-only popups (not enough AP, quest unavailable, CAPTCHA). Kept narrow so
-// the ordinary quest-start confirmation is never mistaken for a failure.
+// Error-only popups (failed quest start, quest unavailable, CAPTCHA). Kept
+// narrow so the ordinary quest-start confirmation is never mistaken for a
+// failure. A failed skip renders e.g. "Error Code: B-001-04930 / Network Error"
+// here, and the page only recovers once its OK button is clicked.
 const ERROR_POPUP = ".common-pop-error.pop-show, .pop-usual.pop-error.pop-show";
+const ERROR_POPUP_OK = ".common-pop-error.pop-show .btn-usual-ok, .pop-usual.pop-error.pop-show .btn-usual-ok";
+const ERROR_POPUP_BODY = ".common-pop-error.pop-show .txt-popup-body, .pop-usual.pop-error.pop-show .txt-popup-body";
 // The skip response normally lands well inside a second; hold off on popup
 // polling so a leftover popup from the previous cycle cannot win the race.
 const POPUP_POLL_DELAY = 1000;
@@ -77,6 +82,7 @@ class DailyBot {
     this.failedQuests = 0;
     this.isRunning = false;
     this.isPaused = false;
+    this.pauseReason = null;
     this.startTime = null;
     this.currentQuest = null;
     this.lastSkipTime = 0;
@@ -131,7 +137,15 @@ class DailyBot {
       do {
         for (const quest of this.quests) {
           if (!this.isRunning) break;
-          await this.runQuest(quest);
+
+          try {
+            await this.runQuest(quest);
+          } catch (cycleError) {
+            // A detached frame kills the page, not the session: rebind and retry
+            // this quest once on the fresh page before giving up.
+            if (!(await recoverIfDetached(this, cycleError))) throw cycleError;
+            await this.runQuest(quest);
+          }
         }
 
         if (this.loopList && this.isRunning) {
@@ -265,6 +279,10 @@ class DailyBot {
     const name = quest.name || quest.id;
     this.logger.debug(`[Daily] ${name} — attempt ${attempt}: navigating`);
 
+    // A popup left over from a previous failure blocks the start button, so
+    // clear it before navigating.
+    await this.dismissErrorPopup(300);
+
     await this.controller.gotoSPA(quest.url);
     this.controller.clearClickCache();
 
@@ -274,8 +292,9 @@ class DailyBot {
         selector = FALLBACK_BUTTON;
         this.logger.debug(`[Daily] ${name} — using generic OK button`);
       } else {
-        if (await this.checkCaptcha()) return { status: "captcha" };
-        return { status: "unavailable" };
+        const dismissed = await this.dismissErrorPopup(500);
+        if (dismissed === "captcha") return { status: "captcha" };
+        return { status: "unavailable", message: dismissed };
       }
     }
 
@@ -301,7 +320,13 @@ class DailyBot {
 
     if (outcome?.type === "skip") {
       const { ok, raidId, status } = outcome.result;
-      if (!ok) return { status: "failed", httpStatus: status };
+      if (!ok) {
+        // A rejected skip raises the "Network Error" popup; the page stays stuck
+        // behind it until OK is clicked, so clear it before the next quest.
+        const dismissed = await this.dismissErrorPopup();
+        if (dismissed === "captcha") return { status: "captcha" };
+        return { status: "failed", httpStatus: status, message: dismissed };
+      }
 
       // Rewards land on /result/content/skip_raid/<raid_id>; the session
       // listener counts them, we only wait so the page settles before the
@@ -311,12 +336,52 @@ class DailyBot {
     }
 
     if (outcome?.type === "popup") {
-      if (await this.checkCaptcha()) return { status: "captcha" };
-      return { status: "blocked", message: outcome.message };
+      const dismissed = await this.dismissErrorPopup();
+      if (dismissed === "captcha") return { status: "captcha" };
+      return { status: "blocked", message: dismissed || outcome.message };
     }
 
-    if (await this.checkCaptcha()) return { status: "captcha" };
+    const dismissed = await this.dismissErrorPopup(500);
+    if (dismissed === "captcha") return { status: "captcha" };
     return { status: "timeout" };
+  }
+
+  /**
+   * Clears the game's error popup ("Error Code: B-001-…", quest unavailable) by
+   * clicking its OK button, which refreshes the page. Nothing else works until
+   * the popup is gone.
+   *
+   * The CAPTCHA popup shares the same class, so it is checked first and left
+   * alone — dismissing it would hide a state that needs a human.
+   *
+   * @param {number} [timeout=3000] - Ms to wait for the popup to appear.
+   * @returns {Promise<string|null>} The popup text, "captcha", or null if none.
+   */
+  async dismissErrorPopup(timeout = 3000) {
+    if (!(await this.controller.elementExists(ERROR_POPUP, timeout, true))) {
+      return null;
+    }
+
+    if (await this.checkCaptcha()) return "captcha";
+
+    const body = await this.controller.getText(ERROR_POPUP_BODY).catch(() => "");
+    const text = (body || "error popup").replace(/\s+/g, " ").trim().slice(0, 120);
+    this.logger.warn(`[Daily] Error popup: ${text} — dismissing`);
+
+    this.controller.clearClickCache();
+    await this.controller
+      .clickSafe(ERROR_POPUP_OK, { timeout: 2000, maxRetries: 2, silent: true })
+      .catch((e) => this.logger.debug(`[Daily] Popup OK click failed: ${e.message}`));
+
+    // The OK click reloads the page; give it a moment and confirm the popup went.
+    await sleep(500);
+    if (await this.controller.elementExists(ERROR_POPUP, 1500, true)) {
+      this.logger.warn("[Daily] Error popup still present — reloading");
+      await this.controller.reloadHard().catch(() => { });
+      await sleep(500);
+    }
+
+    return text;
   }
 
   /**
@@ -388,13 +453,15 @@ class DailyBot {
     );
   }
 
-  pause() {
+  pause(reason) {
     this.isPaused = true;
+    this.pauseReason = reason || "Paused";
     this.logger.info("[Daily] Bot paused");
   }
 
   resume() {
     this.isPaused = false;
+    this.pauseReason = null;
     this.logger.info("[Daily] Bot resumed");
   }
 
@@ -417,6 +484,7 @@ class DailyBot {
       completedQuests: this.skipsCompleted,
       isRunning: this.isRunning,
       isPaused: this.isPaused,
+      pauseReason: this.pauseReason || null,
       startTime: this.startTime,
       avgBattleTime: 0,
       avgTurns: 0,

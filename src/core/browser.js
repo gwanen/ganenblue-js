@@ -1,12 +1,15 @@
 import puppeteer from 'puppeteer-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 import UserAgent from 'user-agents';
+import { deriveIdentity, applyIdentity, applyLocale, auditFingerprint, formatAudit } from './fingerprint.js';
+import { installStealthEval } from './stealth-eval.js';
 import { existsSync, readFileSync, rmSync, readdirSync, statSync } from 'fs';
 import yaml from 'js-yaml';
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import logger, { createScopedLogger } from '../utils/logger.js';
+import appConfig from '../utils/config.js';
 import LoginHandler from './login-handler.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +34,13 @@ class BrowserManager {
         this.browser = null;
         this.page = null;
         this.userDataDir = null;
+        this.userAgentString = null;
+        this.identity = null;
+        this.viewport = null;
+
+        // Stealth knobs live under `stealth:` in default.yaml, but callers only
+        // hand us `browser:`. Browser-level keys win so a profile can override.
+        this.stealth = { ...(appConfig.get('stealth', {}) || {}), ...(this.config.stealth || {}) };
     }
 
     // --- Executable Detection ---
@@ -110,7 +120,6 @@ class BrowserManager {
      * @returns {Promise<import('puppeteer').Page>} The primary browser page.
      */
     async launch() {
-        const userAgent = new UserAgent({ deviceCategory: 'desktop' });
         const browserType = this.config.browser_type || 'chromium';
         const emulation = this.config.emulation || {};
         const saveProfile = this.config.save_profile || false;
@@ -177,7 +186,10 @@ class BrowserManager {
             // Process and memory management
             '--disable-ipc-flooding-protection',
             '--process-per-site',
-            '--js-flags="--max-old-space-size=512 --expose-gc"',
+            // --expose-gc was removed on purpose: it puts window.gc in the page,
+            // which no shipping browser has. The Node-side gc() the controller
+            // uses comes from node --expose-gc, not from this renderer flag.
+            '--js-flags=--max-old-space-size=512',
             '--disable-new-id-entities-details',
             '--disable-checker-imaging',
         ];
@@ -250,8 +262,161 @@ class BrowserManager {
         const pages = await this.browser.pages();
         this.page = pages.length > 0 ? pages[0] : await this.browser.newPage();
 
-        await this.page.setUserAgent(userAgent.toString());
-        this.logger.info(`[Core] User Agent applied: ${userAgent.toString()}`);
+        this.applyStealthEval(this.page);
+        await this.applyStealthIdentity(this.page);
+
+        if (this.stealth.audit_fingerprint !== false) {
+            await this.runFingerprintAudit(this.page);
+        }
+
+        return this.page;
+    }
+
+    /**
+     * Strips the `pptr:evaluate;<local path>` marker puppeteer stamps onto every
+     * evaluated function, and optionally moves evaluates into the isolated
+     * realm. Must run before the first evaluate on a page.
+     *
+     * @param {import('puppeteer').Page} page
+     */
+    applyStealthEval(page) {
+        if (this.stealth.cloak_evaluate === false) return;
+        installStealthEval(page, {
+            sourceUrl: this.stealth.eval_source_url || '',
+            isolated: this.stealth.isolated_evaluate === true,
+            logger: this.logger,
+        });
+    }
+
+    /**
+     * Gives the page one coherent identity.
+     *
+     * The old behaviour — pasting a random UA from the `user-agents` dataset
+     * over a real Chrome build — made things worse, not better: the string
+     * contradicted navigator.platform, the Client Hints headers, the WebGL
+     * renderer and often the engine itself. Detectors weight that disagreement
+     * far more heavily than an ordinary, unmodified UA.
+     *
+     * Default is therefore the browser's own UA with the headless marker
+     * stripped. `stealth.user_agent_mode: random` restores the old behaviour
+     * for anyone who wants it, but the Client Hints metadata is rebuilt to
+     * match whatever string is chosen.
+     *
+     * @param {import('puppeteer').Page} page
+     */
+    async applyStealthIdentity(page) {
+        if (!page) return;
+
+        const legacyRandom = this.stealth.randomize_user_agent === true;
+        const mode = this.stealth.user_agent_mode || (legacyRandom ? 'random' : 'real');
+
+        let sourceUA;
+        try {
+            sourceUA = await this.browser.userAgent();
+        } catch {
+            sourceUA = null;
+        }
+
+        if (mode === 'random') {
+            const candidate = new UserAgent({ deviceCategory: 'desktop' }).toString();
+            const realIsChromium = /Chrome\//.test(sourceUA || '');
+            // Only accept a random UA from the same engine family — a Firefox or
+            // Safari string on a Chromium build is self-refuting.
+            if (!realIsChromium || /Chrome\//.test(candidate)) {
+                sourceUA = candidate;
+            } else {
+                this.logger.warn('[Stealth] Discarded a non-Chromium random UA (engine mismatch would be detectable)');
+            }
+        }
+
+        if (!sourceUA) {
+            this.logger.warn('[Stealth] Could not resolve a user agent — leaving the browser default in place');
+            return;
+        }
+
+        this.identity = deriveIdentity(sourceUA);
+        this.userAgentString = this.identity.userAgent;
+
+        await applyIdentity(page, this.identity);
+        await applyLocale(page, {
+            timezone: this.stealth.timezone,
+            locale: this.stealth.locale,
+        });
+
+        this.logger.info(`[Core] User Agent applied (${mode}): ${this.userAgentString}`);
+    }
+
+    /**
+     * Runs the in-page leak audit and logs what a detector would see. Cheap,
+     * runs once per launch, and turns stealth from guesswork into something
+     * observable.
+     *
+     * @param {import('puppeteer').Page} page
+     * @returns {Promise<object|null>} The audit report, or null if it could not run.
+     */
+    async runFingerprintAudit(page) {
+        try {
+            const report = await auditFingerprint(page);
+            const high = report.leaks.filter((l) => l.severity === 'high');
+            for (const line of formatAudit(report)) {
+                if (high.length) this.logger.warn(line);
+                else this.logger.info(line);
+            }
+            return report;
+        } catch (error) {
+            this.logger.debug(`[Stealth] Fingerprint audit skipped: ${error.message}`);
+            return null;
+        }
+    }
+
+    /**
+     * Re-acquires a usable page after the main frame detached — renderer crash,
+     * tab discard, or GPU process loss when Windows locks the screen. A detached
+     * Frame can never be reattached, so the only recovery is a brand new page.
+     * The login session survives because cookies live in the user data dir.
+     *
+     * @param {string} [url] - Page to restore after the swap.
+     * @returns {Promise<import('puppeteer').Page|null>} New page, or null if the browser itself is gone.
+     */
+    async recoverPage(url = 'https://game.granbluefantasy.jp/') {
+        const connected = typeof this.browser?.connected === 'boolean'
+            ? this.browser.connected
+            : this.browser?.isConnected?.();
+
+        if (!connected) {
+            this.logger.error('[Recovery] Browser disconnected — relaunch required');
+            return null;
+        }
+
+        this.logger.warn('[Recovery] Opening a replacement page');
+        const stale = this.page;
+
+        try {
+            const page = await this.browser.newPage();
+            this.applyStealthEval(page);
+
+            // Reapply the same identity, not just the UA string — a replacement
+            // page that reports different Client Hints than the one before it is
+            // a mismatch the server can see across a single session.
+            if (this.identity) {
+                await applyIdentity(page, this.identity);
+                await applyLocale(page, { timezone: this.stealth.timezone, locale: this.stealth.locale });
+            } else if (this.userAgentString) {
+                await page.setUserAgent(this.userAgentString);
+            }
+            if (this.viewport) await page.setViewport(this.viewport);
+
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            this.page = page;
+        } catch (error) {
+            this.logger.error(`[Recovery] Failed to open replacement page: ${error.message}`);
+            return null;
+        }
+
+        // Closed last so the profile is never left with zero pages
+        if (stale && stale !== this.page) {
+            await stale.close({ runBeforeUnload: false }).catch(() => { });
+        }
 
         return this.page;
     }
@@ -262,8 +427,9 @@ class BrowserManager {
      * @param {number} height - Target height.
      */
     async setViewport(width, height) {
+        this.viewport = { width, height }; // Remembered so recoverPage() can restore it
         if (this.page) {
-            await this.page.setViewport({ width, height });
+            await this.page.setViewport(this.viewport);
         }
     }
 

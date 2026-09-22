@@ -107,11 +107,12 @@
         text-transform: uppercase;
         letter-spacing: 0.5px;
         transition: all 0.3s ease;
-        cursor: pointer;
         user-select: none;
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        /* Read-only indicator — no cursor/hover affordance, it isn't clickable.
+           Start/stop/resume live on the button row. */
       }
 
       .status-badge::before {
@@ -121,10 +122,6 @@
         border-radius: 50%;
         background: currentColor;
         flex-shrink: 0;
-      }
-
-      .status-badge:hover {
-        filter: brightness(1.2);
       }
 
       .status-Stopped {
@@ -214,6 +211,23 @@
         font-size: 12px;
         font-weight: 500;
         color: var(--text-secondary);
+        margin-bottom: 4px;
+      }
+
+      /* Label plus a muted qualifier on one line. Keeps "(0 = Unlimited)"
+         style asides out of the label, which wraps at this column width. */
+      .label-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: var(--space-sm);
+      }
+
+      .label-note {
+        font-size: 10px;
+        color: var(--text-secondary);
+        opacity: 0.7;
+        white-space: nowrap;
         margin-bottom: 4px;
       }
 
@@ -310,6 +324,14 @@
         cursor: pointer;
         line-height: 1;
         transition: all 0.2s ease;
+      }
+
+      /* Says why the disabled Start button is disabled. */
+      .btn-hint {
+        margin-top: 6px;
+        font-size: 10px;
+        color: var(--text-secondary);
+        line-height: 1.3;
       }
 
       .btn-start {
@@ -957,17 +979,6 @@
         height: 24px;
       }
 
-      label {
-        font-size: 10px;
-        margin-bottom: 1px;
-      }
-
-      h3 {
-        font-size: 12px;
-        margin-bottom: 4px;
-        padding-bottom: 2px;
-      }
-
       .profile-header h2 {
         font-size: 13px;
         margin: 0;
@@ -1030,9 +1041,27 @@
       .split-view {
         display: grid;
         grid-template-columns: 1fr 1fr;
-        gap: 10px;
+        gap: 8px;
         flex: 1;
         min-height: 0;
+      }
+
+      .split-view.single-profile {
+        grid-template-columns: 1fr;
+      }
+
+      /* Below this the two columns can't hold a readable field, so stack them
+         and scroll the pair instead. Sits under the 520px dual default. */
+      @media (max-width: 440px) {
+        .split-view:not(.single-profile) {
+          grid-template-columns: 1fr;
+          grid-auto-rows: min-content;
+          overflow-y: auto;
+        }
+
+        .split-view:not(.single-profile) .profile-column {
+          overflow-y: visible;
+        }
       }
 
       .profile-column {
@@ -1041,7 +1070,8 @@
         gap: 10px;
         background: rgba(255, 255, 255, 0.02);
         border-radius: 12px;
-        padding: 10px;
+        /* Narrow window: every horizontal pixel here comes out of the fields. */
+        padding: 8px 6px;
         border: 1px solid rgba(255, 255, 255, 0.05);
         overflow-y: auto;
       }
@@ -1062,6 +1092,54 @@
         font-size: 11px;
       }
 
+      /* Numbers persist after a run ends. This says whether they are live or
+         leftovers, so a frozen timer doesn't read as a stalled bot. */
+      .stats-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: var(--space-sm);
+        padding-bottom: 5px;
+        border-bottom: 1px solid var(--border);
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: var(--text-secondary);
+      }
+
+      .stats-state {
+        font-weight: 700;
+      }
+
+      .stats-state.is-live {
+        color: var(--accent-green);
+      }
+
+      .stats-state.is-paused {
+        color: var(--accent-yellow);
+      }
+
+      .stats-state.is-past {
+        color: var(--text-secondary);
+      }
+
+      .stats-group {
+        margin-top: var(--space-sm);
+        padding-top: var(--space-sm);
+        border-top: 1px solid var(--border);
+      }
+
+      .stats-subhead {
+        font-size: 9px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: var(--text-secondary);
+        opacity: 0.7;
+        margin-bottom: 5px;
+      }
+
       .stat-row {
         display: flex;
         justify-content: space-between;
@@ -1078,25 +1156,42 @@
         margin-bottom: 0;
       }
 
-      /* Shared Logs Panel */
+      /* Shared Logs Panel — bottom dock, not an overlay. Shares the app
+         column with the profiles so stats stay visible while logs stream.
+         Height lives in --logs-h so the drag handle and the hidden state
+         don't fight over an inline style. */
       .logs-panel {
-        position: fixed;
-        bottom: 0;
-        left: 0;
-        right: 0;
-        height: 100vh;
+        position: relative;
+        flex: 0 0 auto;
+        height: var(--logs-h, 220px);
+        min-height: 0;
+        margin-top: 10px;
         background: var(--bg-primary);
-        border-top: 1px solid var(--border);
-        z-index: 100;
+        border: 1px solid var(--border);
+        border-radius: 12px;
         padding: 12px;
         box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.5);
         display: flex;
         flex-direction: column;
-        transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+        overflow: hidden;
+        transition:
+          height 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+          padding 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+          margin 0.25s cubic-bezier(0.16, 1, 0.3, 1);
       }
 
       .logs-panel.hidden {
-        transform: translateY(110%);
+        height: 0;
+        margin-top: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        border-width: 0;
+        pointer-events: none;
+      }
+
+      /* No slide animation mid-drag — it lags behind the cursor. */
+      .logs-panel.resizing {
+        transition: none;
       }
 
       .panel-header {
@@ -1222,8 +1317,7 @@
         user-select: none;
         font-size: 11px;
         color: var(--text-secondary);
-        padding: 0 8px;
-        /* Added left/right padding */
+        padding: 0 2px;
       }
 
       .checkbox-container input {
@@ -1270,6 +1364,73 @@
         margin-top: 0 !important;
       }
 
+      /* Memory Stats Footer — in flow, so the docked logs panel can't slide
+         under it. */
+      .memory-footer {
+        flex: 0 0 auto;
+        display: flex;
+        justify-content: space-between;
+        margin-top: 6px;
+        padding-top: 4px;
+        border-top: 1px solid var(--border);
+        font-size: 10px;
+        color: var(--text-secondary);
+      }
+
+      /* Confirm Dialog — replaces window.confirm(), which freezes the renderer
+         and renders in the OS chrome instead of the app's theme. */
+      .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.6);
+        backdrop-filter: blur(2px);
+        -webkit-backdrop-filter: blur(2px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 2000;
+      }
+
+      .modal-backdrop[hidden] {
+        display: none;
+      }
+
+      .modal-box {
+        background: var(--bg-secondary);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        box-shadow: var(--card-shadow);
+        padding: var(--space-lg);
+        width: min(320px, calc(100vw - 40px));
+      }
+
+      .modal-message {
+        font-size: 13px;
+        line-height: 1.5;
+        margin-bottom: var(--space-lg);
+      }
+
+      .modal-actions {
+        display: flex;
+        gap: var(--space-sm);
+      }
+
+      .modal-actions button {
+        margin-top: 0;
+        padding: 7px 10px;
+      }
+
+      .btn-modal-cancel {
+        background: var(--bg-tertiary);
+        border: 1px solid var(--border);
+        color: var(--text-secondary);
+      }
+
+      .btn-modal-confirm {
+        background: linear-gradient(135deg, #991b1b, #7f1d1d);
+        color: #fee2e2;
+      }
+
       /* Logs Panel Resize Handle */
       .logs-resize-handle {
         position: absolute;
@@ -1298,6 +1459,24 @@
     <!-- Toast Notification Container -->
     <div class="toast-container" id="toast-container"></div>
 
+    <!-- Confirm Dialog -->
+    <div
+      class="modal-backdrop"
+      id="confirm-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-message"
+      hidden
+    >
+      <div class="modal-box">
+        <div class="modal-message" id="confirm-message"></div>
+        <div class="modal-actions">
+          <button id="confirm-cancel" class="btn-modal-cancel">Cancel</button>
+          <button id="confirm-ok" class="btn-modal-confirm">Confirm</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Main App Container -->
     <div class="app-container">
       <!-- Header -->
@@ -1322,630 +1501,393 @@
 
       <!-- Split View Container -->
       <div class="split-view">
-        <!-- Profile 1 Column -->
-        <div class="profile-column" id="col-p1">
-          <div class="profile-header">
-            <input
-              type="text"
-              id="profile-name-p1"
-              class="profile-name-input"
-              value="Profile 1"
-            />
-            <div id="status-badge-p1" class="status-badge status-Stopped">
-              Stopped
-            </div>
-          </div>
-
-          <div class="panel controls-panel">
-            <div class="button-section">
-              <div class="btn-group">
-                <button
-                  id="btn-start-p1"
-                  class="btn-square btn-start"
-                  title="Start Farming"
-                  disabled
-                >
-                  ▶
-                </button>
-                <button
-                  id="btn-stop-p1"
-                  class="btn-square btn-stop"
-                  title="Stop Bot"
-                  disabled
-                ></button>
-                <button
-                  id="btn-launch-p1"
-                  class="btn-square btn-launch btn-grow"
-                  title="Open Browser"
-                >
-                  🌐
-                </button>
-              </div>
-            </div>
-
-            <h3>Farming Setup</h3>
-
-            <div class="form-group">
-              <label for="bot-mode-p1">Bot Mode</label>
-              <select id="bot-mode-p1">
-                <option value="quest">Quest / Event</option>
-                <option value="free_quest">Free Quest</option>
-                <option value="raid">Raid / Multi</option>
-                <option value="replicard">Replicard (Sandbox)</option>
-                <option value="xeno_replicard">Xeno Replicard</option>
-                <option value="auto_quest">Auto Quest (Skip)</option>
-                <option value="skip">Skip Nightmare</option>
-                <option value="daily">Daily (Quest Skip)</option>
-              </select>
-            </div>
-
-            <!-- Daily Quests (Daily Mode Only) -->
-            <div class="form-group" id="daily-group-p1" style="display: none">
-              <label>Daily Quests</label>
-              <div
-                id="daily-list-p1"
-                style="max-height: 180px; overflow-y: auto; padding: 4px 0"
-              ></div>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="daily-repeat-p1" checked />
-                <span>Repeat each quest until it fails</span>
-              </label>
-            </div>
-
-            <!-- Zone Selection (Xeno Only) -->
-            <div class="form-group" id="zone-group-p1" style="display: none">
-              <label>Zone</label>
-              <select id="zone-p1">
-                <option value="6">Invidia (ID: 6)</option>
-                <option value="7">Joculator (ID: 7)</option>
-                <option value="8">Kalendae (ID: 8)</option>
-                <option value="9">Liber (ID: 9)</option>
-              </select>
-            </div>
-
-            <div class="form-group" id="quest-url-group-p1">
-              <label for="quest-url-p1">Quest URL</label>
-              <input
-                type="text"
-                id="quest-url-p1"
-                placeholder="http://game.granbluefantasy.jp/#quest/supporter/..."
-                autocomplete="off"
-              />
-              <div class="error-message" id="quest-url-error-p1">
-                Invalid URL format
-              </div>
-            </div>
-
-            <div class="form-group" id="replicard-url-group-p1" style="display: none">
-              <label for="replicard-url-p1">Replicard URL</label>
-              <input
-                type="text"
-                id="replicard-url-p1"
-                placeholder="http://game.granbluefantasy.jp/#replicard/..."
-                autocomplete="off"
-              />
-              <div class="error-message" id="replicard-url-error-p1">
-                Invalid URL format
-              </div>
-            </div>
-
-            <div
-              class="form-group"
-              id="honor-target-group-p1"
-              style="display: none"
-            >
-              <label for="honor-target-p1">Honor Target (0 = Full Raid)</label>
-              <input
-                type="text"
-                id="honor-target-p1"
-                value="0"
-                placeholder="e.g. 1.000.000"
-              />
-            </div>
-
-            <div
-              class="form-group"
-              id="raid-target-group-p1"
-              style="display: none"
-            >
-              <label for="raid-target-p1">Target User (Optional)</label>
-              <input
-                type="text"
-                id="raid-target-p1"
-                placeholder="Search for name..."
-              />
-            </div>
-
-            <div class="form-group" id="max-runs-group-p1">
-              <label for="max-runs-p1"
-                ><span id="max-runs-label-p1">Max Quests</span> (0 =
-                Unlimited)</label
-              >
-              <input type="number" id="max-runs-p1" value="0" min="0" />
-            </div>
-
-            <div class="form-group">
-              <label for="battle-mode-p1">Battle Mode</label>
-              <select id="battle-mode-p1">
-                <option value="full_auto">Full Auto</option>
-                <option value="semi_auto">Semi Auto</option>
-              </select>
-            </div>
-
-            <hr />
-
-            <!-- Options Section -->
-            <div
-              class="collapsible-header"
-              onclick="toggleSection('options-p1')"
-            >
-              <span class="collapsible-title">⚡ Options</span>
-              <span class="collapsible-chevron" id="options-p1-chevron">▼</span>
-            </div>
-            <div class="collapsible-content" id="options-p1-content">
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="pre-battle-auto-p1" />
-                <span>Pre-Battle Auto Attack</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="refresh-on-start-p1" checked />
-                <span>Refresh on Battle Start</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="summon-refresh-p1" checked />
-                <span>Refresh on Summon</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="skill-refresh-p1" />
-                <span>Refresh on Skill</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="fast-refresh-p1" />
-                <span>Fast Refresh</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="block-resources-p1" />
-                <span>Block Images</span>
-              </label>
-              <label class="checkbox-container mt-xs" title="Disable animations and transitions for max speed">
-                <input type="checkbox" id="turbo-mode-p1" />
-                <span style="color: var(--accent-yellow)">Turbo Mode (Beta)</span>
-              </label>
-            </div>
-
-            <!-- Stats Summary (Mini) -->
-            <div class="stats-summary">
-              <div class="stat-row">
-                <span>Time:</span>
-                <span id="run-timer-p1" class="stat-val">00:00:00</span>
-              </div>
-              <div class="stat-row">
-                <span>Completed:</span>
-                <span id="completed-runs-p1" class="stat-val">0</span>
-              </div>
-              <div class="stat-row">
-                <span>Avg Battle:</span>
-                <span id="avg-battle-p1" class="stat-val">--:--</span>
-              </div>
-              <div class="stat-row">
-                <span>Avg Turns:</span>
-                <span id="avg-turns-p1" class="stat-val">-.-</span>
-              </div>
-              <div class="stat-row">
-                <span>Last Battle:</span>
-                <span id="stat-last-battle-p1" class="stat-val">--:--</span>
-              </div>
-              <div class="stat-row">
-                <span>Rate:</span>
-                <span id="run-rate-p1" class="stat-val">0.0/h</span>
-              </div>
-              <div class="stat-row">
-                <span>Red Chests:</span>
-                <span id="stat-red-chests-p1" class="stat-val">0</span>
-              </div>
-              <div class="stat-row">
-                <span>Blue Chests:</span>
-                <span id="stat-blue-chests-p1" class="stat-val">0</span>
-              </div>
-              <div class="stat-row">
-                <span>Gold Bricks:</span>
-                <span id="stat-gold-bricks-p1" class="stat-val">0</span>
-              </div>
-            </div>
-
-            <hr />
-
-            <!-- Browser/Device Section -->
-            <div
-              class="collapsible-header"
-              onclick="toggleSection('device-p1')"
-            >
-              <span class="collapsible-title">🌐 Browser</span>
-              <span class="collapsible-chevron" id="device-p1-chevron">▼</span>
-            </div>
-            <div class="collapsible-content" id="device-p1-content">
-              <div class="form-group">
-                <label for="browser-type-p1">Type</label>
-                <select id="browser-type-p1">
-                  <option value="chrome">Chrome</option>
-                  <option value="chromium">Chromium</option>
-                  <option value="edge">Edge</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="brave">Brave</option>
-                </select>
-              </div>
-              <div class="row-between">
-                <label for="disable-sandbox-p1">No Sandbox</label>
-                <input type="checkbox" id="disable-sandbox-p1" />
-              </div>
-              <div class="row-between">
-                <label for="save-profile-p1">Save Profile</label>
-                <input type="checkbox" id="save-profile-p1" />
-              </div>
-            </div>
-            <hr />
-            <!-- Credentials Section -->
-            <div
-              class="collapsible-header"
-              onclick="toggleSection('credentials-p1')"
-            >
-              <span class="collapsible-title">🔐 Credentials</span>
-              <span class="collapsible-chevron" id="credentials-p1-chevron"
-                >▼</span
-              >
-            </div>
-            <div class="collapsible-content" id="credentials-p1-content">
-              <div class="form-group">
-                <label for="mobage-email-p1">Email</label>
-                <input
-                  type="email"
-                  id="mobage-email-p1"
-                  placeholder="email@example.com"
-                />
-              </div>
-              <div class="form-group">
-                <label for="mobage-password-p1">Password</label>
-                <input
-                  type="password"
-                  id="mobage-password-p1"
-                  placeholder="Password"
-                />
-              </div>
-              <div class="form-group">
-                <label for="discord-webhook-p1">Discord Webhook (optional)</label>
-                <input
-                  type="text"
-                  id="discord-webhook-p1"
-                  placeholder="https://discord.com/api/webhooks/..."
-                />
-              </div>
-              <div class="form-group">
-                <button
-                  id="btn-save-credentials-p1"
-                  class="btn-primary-small"
-                  style="width: 100%"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Profile 2 Column -->
-        <div class="profile-column" id="col-p2">
-          <div class="profile-header">
-            <input
-              type="text"
-              id="profile-name-p2"
-              class="profile-name-input"
-              value="Profile 2"
-            />
-            <div id="status-badge-p2" class="status-badge status-Stopped">
-              Stopped
-            </div>
-          </div>
-
-          <div class="panel controls-panel">
-            <div class="button-section">
-              <div class="btn-group">
-                <button
-                  id="btn-start-p2"
-                  class="btn-square btn-start"
-                  title="Start Farming"
-                  disabled
-                >
-                  ▶
-                </button>
-                <button
-                  id="btn-stop-p2"
-                  class="btn-square btn-stop"
-                  title="Stop Bot"
-                  disabled
-                ></button>
-                <button
-                  id="btn-launch-p2"
-                  class="btn-square btn-launch btn-grow"
-                  title="Open Browser"
-                >
-                  🌐
-                </button>
-              </div>
-            </div>
-
-            <h3>Farming Setup</h3>
-
-            <div class="form-group">
-              <label for="bot-mode-p2">Bot Mode</label>
-              <select id="bot-mode-p2">
-                <option value="quest">Quest / Event</option>
-                <option value="free_quest">Free Quest</option>
-                <option value="raid">Raid / Multi</option>
-                <option value="replicard">Replicard (Sandbox)</option>
-                <option value="xeno_replicard">Xeno Replicard</option>
-                <option value="auto_quest">Auto Quest (Skip)</option>
-                <option value="skip">Skip Nightmare</option>
-                <option value="daily">Daily (Quest Skip)</option>
-              </select>
-            </div>
-
-            <!-- Daily Quests (Daily Mode Only) -->
-            <div class="form-group" id="daily-group-p2" style="display: none">
-              <label>Daily Quests</label>
-              <div
-                id="daily-list-p2"
-                style="max-height: 180px; overflow-y: auto; padding: 4px 0"
-              ></div>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="daily-repeat-p2" checked />
-                <span>Repeat each quest until it fails</span>
-              </label>
-            </div>
-
-            <!-- Zone Selection (Xeno Only) -->
-            <div class="form-group" id="zone-group-p2" style="display: none">
-              <label>Zone</label>
-              <select id="zone-p2">
-                <option value="6">Invidia (ID: 6)</option>
-                <option value="7">Joculator (ID: 7)</option>
-                <option value="8">Kalendae (ID: 8)</option>
-                <option value="9">Liber (ID: 9)</option>
-              </select>
-            </div>
-
-            <div class="form-group" id="quest-url-group-p2">
-              <label for="quest-url-p2">Quest URL</label>
-              <input
-                type="text"
-                id="quest-url-p2"
-                placeholder="http://game.granbluefantasy.jp/#quest/supporter/..."
-                value=""
-                autocomplete="off"
-              />
-              <div class="error-message" id="quest-url-error-p2">
-                Invalid URL format
-              </div>
-            </div>
-
-            <div class="form-group" id="replicard-url-group-p2" style="display: none">
-              <label for="replicard-url-p2">Replicard URL</label>
-              <input
-                type="text"
-                id="replicard-url-p2"
-                placeholder="http://game.granbluefantasy.jp/#replicard/..."
-                autocomplete="off"
-              />
-              <div class="error-message" id="replicard-url-error-p2">
-                Invalid URL format
-              </div>
-            </div>
-
-            <div
-              class="form-group"
-              id="honor-target-group-p2"
-              style="display: none"
-            >
-              <label for="honor-target-p2">Honor Target (0 = Full Raid)</label>
-              <input
-                type="text"
-                id="honor-target-p2"
-                value="0"
-                placeholder="e.g. 1.000.000"
-              />
-            </div>
-
-            <div
-              class="form-group"
-              id="raid-target-group-p2"
-              style="display: none"
-            >
-              <label for="raid-target-p2">Target User (Optional)</label>
-              <input
-                type="text"
-                id="raid-target-p2"
-                placeholder="Search for name..."
-              />
-            </div>
-
-            <div class="form-group" id="max-runs-group-p2">
-              <label for="max-runs-p2"
-                ><span id="max-runs-label-p2">Max Quests</span> (0 =
-                Unlimited)</label
-              >
-              <input type="number" id="max-runs-p2" value="0" min="0" />
-            </div>
-
-            <div class="form-group">
-              <label for="battle-mode-p2">Battle Mode</label>
-              <select id="battle-mode-p2">
-                <option value="full_auto">Full Auto</option>
-                <option value="semi_auto">Semi Auto</option>
-              </select>
-            </div>
-
-            <hr />
-
-            <!-- Options Section -->
-            <div
-              class="collapsible-header"
-              onclick="toggleSection('options-p2')"
-            >
-              <span class="collapsible-title">⚡ Options</span>
-              <span class="collapsible-chevron" id="options-p2-chevron">▼</span>
-            </div>
-            <div class="collapsible-content" id="options-p2-content">
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="pre-battle-auto-p2" />
-                <span>Pre-Battle Auto Attack</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="refresh-on-start-p2" checked />
-                <span>Refresh on Battle Start</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="summon-refresh-p2" checked />
-                <span>Refresh on Summon</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="skill-refresh-p2" />
-                <span>Refresh on Skill</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="fast-refresh-p2" />
-                <span>Fast Refresh</span>
-              </label>
-              <label class="checkbox-container mt-xs">
-                <input type="checkbox" id="block-resources-p2" />
-                <span>Block Images</span>
-              </label>
-              <label class="checkbox-container mt-xs" title="Disable animations and transitions for max speed">
-                <input type="checkbox" id="turbo-mode-p2" />
-                <span style="color: var(--accent-yellow)">Turbo Mode (Beta)</span>
-              </label>
-            </div>
-
-            <!-- Stats Summary (Mini) -->
-            <div class="stats-summary">
-              <div class="stat-row">
-                <span>Time:</span>
-                <span id="run-timer-p2" class="stat-val">00:00:00</span>
-              </div>
-              <div class="stat-row">
-                <span>Completed:</span>
-                <span id="completed-runs-p2" class="stat-val">0</span>
-              </div>
-              <div class="stat-row">
-                <span>Avg Battle:</span>
-                <span id="avg-battle-p2" class="stat-val">--:--</span>
-              </div>
-              <div class="stat-row">
-                <span>Avg Turns:</span>
-                <span id="avg-turns-p2" class="stat-val">-.-</span>
-              </div>
-              <div class="stat-row">
-                <span>Last Battle:</span>
-                <span id="stat-last-battle-p2" class="stat-val">--:--</span>
-              </div>
-              <div class="stat-row">
-                <span>Rate:</span>
-                <span id="run-rate-p2" class="stat-val">0.0/h</span>
-              </div>
-              <div class="stat-row">
-                <span>Red Chests:</span>
-                <span id="stat-red-chests-p2" class="stat-val">0</span>
-              </div>
-              <div class="stat-row">
-                <span>Blue Chests:</span>
-                <span id="stat-blue-chests-p2" class="stat-val">0</span>
-              </div>
-              <div class="stat-row">
-                <span>Gold Bricks:</span>
-                <span id="stat-gold-bricks-p2" class="stat-val">0</span>
-              </div>
-            </div>
-
-            <hr />
-
-            <!-- Browser/Device Section -->
-            <div
-              class="collapsible-header"
-              onclick="toggleSection('device-p2')"
-            >
-              <span class="collapsible-title">🌐 Browser</span>
-              <span class="collapsible-chevron" id="device-p2-chevron">▼</span>
-            </div>
-            <div class="collapsible-content" id="device-p2-content">
-              <div class="form-group">
-                <label for="browser-type-p2">Type</label>
-                <select id="browser-type-p2">
-                  <option value="chrome">Chrome</option>
-                  <option value="chromium">Chromium</option>
-                  <option value="edge">Edge</option>
-                  <option value="firefox">Firefox</option>
-                  <option value="brave">Brave</option>
-                </select>
-              </div>
-              <div class="row-between">
-                <label for="disable-sandbox-p2">No Sandbox</label>
-                <input type="checkbox" id="disable-sandbox-p2" />
-              </div>
-              <div class="row-between">
-                <label for="save-profile-p2">Save Profile</label>
-                <input type="checkbox" id="save-profile-p2" />
-              </div>
-            </div>
-            <hr />
-            <!-- Credentials Section -->
-            <div
-              class="collapsible-header"
-              onclick="toggleSection('credentials-p2')"
-            >
-              <span class="collapsible-title">🔐 Credentials</span>
-              <span class="collapsible-chevron" id="credentials-p2-chevron"
-                >▼</span
-              >
-            </div>
-            <div class="collapsible-content" id="credentials-p2-content">
-              <div class="form-group">
-                <label for="mobage-email-p2">Email</label>
-                <input
-                  type="email"
-                  id="mobage-email-p2"
-                  placeholder="email@example.com"
-                />
-              </div>
-              <div class="form-group">
-                <label for="mobage-password-p2">Password</label>
-                <input
-                  type="password"
-                  id="mobage-password-p2"
-                  placeholder="Password"
-                />
-              </div>
-              <div class="form-group">
-                <label for="discord-webhook-p2">Discord Webhook (optional)</label>
-                <input
-                  type="text"
-                  id="discord-webhook-p2"
-                  placeholder="https://discord.com/api/webhooks/..."
-                />
-              </div>
-              <div class="form-group">
-                <button
-                  id="btn-save-credentials-p2"
-                  class="btn-primary-small"
-                  style="width: 100%"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <!-- Columns are cloned from #tpl-profile-column at startup -->
       </div>
 
+      <!-- One source of truth for both profile columns. __PID__ and __NUM__
+           are substituted per profile by buildProfileColumns() in renderer.js. -->
+      <template id="tpl-profile-column">
+        <div class="profile-column" id="col-__PID__">
+          <div class="profile-header">
+            <input
+              type="text"
+              id="profile-name-__PID__"
+              class="profile-name-input"
+              value="Profile __NUM__"
+            />
+            <div id="status-badge-__PID__" class="status-badge status-Stopped">
+              Stopped
+            </div>
+          </div>
+
+          <div class="panel controls-panel">
+            <div class="button-section">
+              <div class="btn-group">
+                <button
+                  id="btn-start-__PID__"
+                  class="btn-square btn-start"
+                  title="Start Farming"
+                  disabled
+                >
+                  ▶
+                </button>
+                <button
+                  id="btn-stop-__PID__"
+                  class="btn-square btn-stop"
+                  title="Stop"
+                  disabled
+                ></button>
+                <button
+                  id="btn-launch-__PID__"
+                  class="btn-square btn-launch btn-grow"
+                  title="Open Browser"
+                >
+                  🌐
+                </button>
+              </div>
+              <div class="btn-hint" id="btn-hint-__PID__">
+                Open the browser first
+              </div>
+            </div>
+
+            <h3>Farming Setup</h3>
+
+            <div class="form-group">
+              <label for="bot-mode-__PID__">Bot Mode</label>
+              <select id="bot-mode-__PID__">
+                <option value="quest">Quest / Event</option>
+                <option value="free_quest">Free Quest</option>
+                <option value="raid">Raid / Multi</option>
+                <option value="replicard">Replicard (Sandbox)</option>
+                <option value="xeno_replicard">Xeno Replicard</option>
+                <option value="auto_quest">Story Skip</option>
+                <option value="skip">Nightmare Repeat</option>
+                <option value="daily">Daily Skips</option>
+              </select>
+            </div>
+
+            <!-- Daily Quests (Daily Mode Only) -->
+            <div class="form-group" id="daily-group-__PID__" data-modes="daily">
+              <label>Daily Quests</label>
+              <div
+                id="daily-list-__PID__"
+                style="max-height: 180px; overflow-y: auto; padding: 4px 0"
+              ></div>
+              <div class="error-message" id="daily-error-__PID__"></div>
+              <label class="checkbox-container mt-xs">
+                <input type="checkbox" id="daily-repeat-__PID__" checked />
+                <span>Repeat until exhausted</span>
+              </label>
+            </div>
+
+            <!-- Zone Selection (Xeno Only) -->
+            <div
+              class="form-group"
+              id="zone-group-__PID__"
+              data-modes="xeno_replicard"
+            >
+              <label>Zone</label>
+              <select id="zone-__PID__">
+                <option value="6">Invidia (ID: 6)</option>
+                <option value="7">Joculator (ID: 7)</option>
+                <option value="8">Kalendae (ID: 8)</option>
+                <option value="9">Liber (ID: 9)</option>
+              </select>
+            </div>
+
+            <div
+              class="form-group"
+              id="quest-url-group-__PID__"
+              data-modes="quest free_quest"
+            >
+              <label for="quest-url-__PID__">Quest URL</label>
+              <input
+                type="text"
+                id="quest-url-__PID__"
+                placeholder="Paste quest URL"
+                autocomplete="off"
+              />
+              <div class="error-message" id="quest-url-error-__PID__"></div>
+            </div>
+
+            <div
+              class="form-group"
+              id="replicard-url-group-__PID__"
+              data-modes="replicard xeno_replicard"
+            >
+              <label for="replicard-url-__PID__">Replicard URL</label>
+              <input
+                type="text"
+                id="replicard-url-__PID__"
+                placeholder="Paste Replicard URL"
+                autocomplete="off"
+              />
+              <div class="error-message" id="replicard-url-error-__PID__"></div>
+            </div>
+
+            <div
+              class="form-group"
+              id="honor-target-group-__PID__"
+              data-modes="raid"
+            >
+              <div class="label-row">
+                <label for="honor-target-__PID__">Honor Target</label>
+                <span class="label-note">0 = full raid</span>
+              </div>
+              <input
+                type="text"
+                id="honor-target-__PID__"
+                value="0"
+                placeholder="e.g. 1000000"
+              />
+            </div>
+
+            <div
+              class="form-group"
+              id="raid-target-group-__PID__"
+              data-modes="raid"
+            >
+              <div class="label-row">
+                <label for="raid-target-__PID__">Target User</label>
+                <span class="label-note">optional</span>
+              </div>
+              <input
+                type="text"
+                id="raid-target-__PID__"
+                placeholder="Any player"
+              />
+            </div>
+
+            <div
+              class="form-group"
+              id="max-runs-group-__PID__"
+              data-modes="quest free_quest raid replicard xeno_replicard skip"
+            >
+              <div class="label-row">
+                <label for="max-runs-__PID__" id="max-runs-label-__PID__"
+                  >Max Quests</label
+                >
+                <span class="label-note">0 = unlimited</span>
+              </div>
+              <input type="number" id="max-runs-__PID__" value="0" min="0" />
+            </div>
+
+            <div
+              class="form-group"
+              id="battle-mode-group-__PID__"
+              data-modes="quest free_quest raid replicard xeno_replicard"
+            >
+              <label for="battle-mode-__PID__">Battle Mode</label>
+              <select id="battle-mode-__PID__">
+                <option value="full_auto">Full Auto</option>
+                <option value="semi_auto">Semi Auto</option>
+              </select>
+            </div>
+
+            <hr />
+
+            <!-- Options Section -->
+            <div
+              class="collapsible-header"
+              onclick="toggleSection('options-__PID__')"
+            >
+              <span class="collapsible-title">⚡ Options</span>
+              <span class="collapsible-chevron" id="options-__PID__-chevron"
+                >▼</span
+              >
+            </div>
+            <div class="collapsible-content" id="options-__PID__-content">
+              <label class="checkbox-container mt-xs">
+                <input type="checkbox" id="pre-battle-auto-__PID__" />
+                <span>Pre-Battle Auto Attack</span>
+              </label>
+              <label class="checkbox-container mt-xs">
+                <input type="checkbox" id="refresh-on-start-__PID__" checked />
+                <span>Refresh on Battle Start</span>
+              </label>
+              <label class="checkbox-container mt-xs">
+                <input type="checkbox" id="summon-refresh-__PID__" checked />
+                <span>Refresh on Summon</span>
+              </label>
+              <label class="checkbox-container mt-xs">
+                <input type="checkbox" id="skill-refresh-__PID__" />
+                <span>Refresh on Skill</span>
+              </label>
+              <label class="checkbox-container mt-xs">
+                <input type="checkbox" id="fast-refresh-__PID__" />
+                <span>Fast Refresh</span>
+              </label>
+              <label class="checkbox-container mt-xs">
+                <input type="checkbox" id="block-resources-__PID__" />
+                <span>Block Images</span>
+              </label>
+              <label
+                class="checkbox-container mt-xs"
+                title="Turns off animations and transitions for maximum speed"
+              >
+                <input type="checkbox" id="turbo-mode-__PID__" />
+                <span style="color: var(--accent-yellow)"
+                  >Turbo Mode (Beta)</span
+                >
+              </label>
+            </div>
+
+            <!-- Stats Summary (Mini) -->
+            <div class="stats-summary">
+              <div class="stats-header">
+                <span>Statistics</span>
+                <span id="stats-state-__PID__" class="stats-state">Idle</span>
+              </div>
+              <div class="stat-row">
+                <span>Time:</span>
+                <span id="run-timer-__PID__" class="stat-val">00:00:00</span>
+              </div>
+              <div class="stat-row">
+                <span>Completed:</span>
+                <span id="completed-runs-__PID__" class="stat-val">0</span>
+              </div>
+              <div class="stat-row">
+                <span>Rate:</span>
+                <span id="run-rate-__PID__" class="stat-val">0.0/h</span>
+              </div>
+
+              <!-- Battle timings: only modes that actually fight report these. -->
+              <div
+                class="stats-group"
+                id="battle-stats-__PID__"
+                data-modes="quest free_quest raid replicard xeno_replicard skip"
+              >
+                <div class="stats-subhead">Battles</div>
+                <div class="stat-row">
+                  <span>Avg Battle:</span>
+                  <span id="avg-battle-__PID__" class="stat-val">--:--</span>
+                </div>
+                <div class="stat-row">
+                  <span>Avg Turns:</span>
+                  <span id="avg-turns-__PID__" class="stat-val">-.-</span>
+                </div>
+                <div class="stat-row">
+                  <span>Last Battle:</span>
+                  <span id="stat-last-battle-__PID__" class="stat-val"
+                    >--:--</span
+                  >
+                </div>
+              </div>
+
+              <!-- Chest counters: only Raid and Daily parse reward chests, so
+                   every other mode would sit on a permanent zero. -->
+              <div
+                class="stats-group"
+                id="loot-stats-__PID__"
+                data-modes="raid daily"
+              >
+                <div class="stats-subhead">Loot</div>
+                <div class="stat-row">
+                  <span>Red Chests:</span>
+                  <span id="stat-red-chests-__PID__" class="stat-val">0</span>
+                </div>
+                <div class="stat-row">
+                  <span>Blue Chests:</span>
+                  <span id="stat-blue-chests-__PID__" class="stat-val">0</span>
+                </div>
+                <div class="stat-row">
+                  <span>Gold Bricks:</span>
+                  <span id="stat-gold-bricks-__PID__" class="stat-val">0</span>
+                </div>
+              </div>
+            </div>
+
+            <hr />
+
+            <!-- Browser/Device Section -->
+            <div
+              class="collapsible-header"
+              onclick="toggleSection('device-__PID__')"
+            >
+              <span class="collapsible-title">🌐 Browser</span>
+              <span class="collapsible-chevron" id="device-__PID__-chevron"
+                >▼</span
+              >
+            </div>
+            <div class="collapsible-content" id="device-__PID__-content">
+              <div class="form-group">
+                <label for="browser-type-__PID__">Browser</label>
+                <select id="browser-type-__PID__">
+                  <option value="chrome">Chrome</option>
+                  <option value="chromium">Chromium</option>
+                  <option value="edge">Edge</option>
+                  <option value="firefox">Firefox</option>
+                  <option value="brave">Brave</option>
+                </select>
+              </div>
+              <div class="row-between">
+                <label for="disable-sandbox-__PID__">Disable Sandbox</label>
+                <input type="checkbox" id="disable-sandbox-__PID__" />
+              </div>
+              <div class="row-between">
+                <label for="save-profile-__PID__">Stay Logged In</label>
+                <input type="checkbox" id="save-profile-__PID__" />
+              </div>
+            </div>
+            <hr />
+            <!-- Credentials Section -->
+            <div
+              class="collapsible-header"
+              onclick="toggleSection('credentials-__PID__')"
+            >
+              <span class="collapsible-title">🔐 Credentials</span>
+              <span class="collapsible-chevron" id="credentials-__PID__-chevron"
+                >▼</span
+              >
+            </div>
+            <div class="collapsible-content" id="credentials-__PID__-content">
+              <div class="form-group">
+                <label for="mobage-email-__PID__">Email</label>
+                <input
+                  type="email"
+                  id="mobage-email-__PID__"
+                  placeholder="email@example.com"
+                />
+                <div
+                  class="error-message"
+                  id="mobage-email-error-__PID__"
+                ></div>
+              </div>
+              <div class="form-group">
+                <label for="mobage-password-__PID__">Password</label>
+                <input type="password" id="mobage-password-__PID__" />
+                <div
+                  class="error-message"
+                  id="mobage-password-error-__PID__"
+                ></div>
+              </div>
+              <div class="form-group">
+                <div class="label-row">
+                  <label for="discord-webhook-__PID__">Discord Webhook</label>
+                  <span class="label-note">optional</span>
+                </div>
+                <input
+                  type="text"
+                  id="discord-webhook-__PID__"
+                  placeholder="Paste webhook URL"
+                />
+              </div>
+              <div class="form-group">
+                <button
+                  id="btn-save-credentials-__PID__"
+                  class="btn-primary-small"
+                  style="width: 100%"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
       <!-- Shared Logs Section (Collapsible/Modal) -->
-      <div id="logs-panel" class="panel logs-panel hidden">
+      <div id="logs-panel" class="logs-panel hidden">
         <div id="logs-resize-handle" class="logs-resize-handle"></div>
         <div class="panel-header">
           <h3 class="activity-logs-title">Activity Logs</h3>
@@ -2084,7 +2026,7 @@
       </script>
 
       <!-- Memory Stats Footer -->
-      <div id="memory-footer" style="position: fixed; bottom: 0; left: 0; right: 0; background: var(--bg-primary); border-top: 1px solid var(--border); padding: 4px 12px; font-size: 10px; color: var(--text-secondary); display: flex; justify-content: space-between; z-index: 50;">
+      <div id="memory-footer" class="memory-footer">
         <div id="memory-stats">Memory: Heap --/-- MB | RSS -- MB</div>
         <div id="version-tag">GANENBLUE v1.2</div>
       </div>
@@ -2095,6 +2037,26 @@
           const handle = document.getElementById("logs-resize-handle");
           if (!panel || !handle) return;
 
+          const MIN_H = 120;
+          // Leave enough room that the profile columns stay usable.
+          const maxH = () => Math.max(MIN_H, window.innerHeight - 260);
+
+          // Desired height is kept separately from the rendered one: while the
+          // dock is closed its offsetHeight is 0, so reading the DOM back would
+          // erase the user's choice.
+          let desiredH =
+            parseInt(localStorage.getItem("logs_height"), 10) || 220;
+
+          const applyHeight = () => {
+            desiredH = Math.max(MIN_H, Math.min(maxH(), desiredH));
+            // Drive --logs-h rather than an inline height: an inline value
+            // would outrank .logs-panel.hidden and break the close animation.
+            panel.style.setProperty("--logs-h", desiredH + "px");
+          };
+
+          applyHeight();
+          window.applyLogsHeight = applyHeight;
+
           let dragging = false,
             startY = 0,
             startH = 0;
@@ -2104,24 +2066,27 @@
             startY = e.clientY;
             startH = panel.offsetHeight;
             handle.classList.add("dragging");
+            panel.classList.add("resizing");
             e.preventDefault();
           });
 
           document.addEventListener("mousemove", (e) => {
             if (!dragging) return;
             const delta = startY - e.clientY; // up = positive = bigger
-            const newH = Math.max(
-              150,
-              Math.min(window.innerHeight, startH + delta),
-            );
-            panel.style.height = newH + "px";
+            desiredH = startH + delta;
+            applyHeight();
           });
 
           document.addEventListener("mouseup", () => {
             if (!dragging) return;
             dragging = false;
             handle.classList.remove("dragging");
+            panel.classList.remove("resizing");
+            localStorage.setItem("logs_height", desiredH);
           });
+
+          // Shrinking the window must not let the dock eat the profiles.
+          window.addEventListener("resize", applyHeight);
         })();
       </script>
     </div>

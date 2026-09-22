@@ -26,6 +26,15 @@ class PageController {
     this.requestHandler = null;
     this.lastMousePos = { x: 0, y: 0 };
 
+    // --- Frame Recovery ---
+    // A detached Frame can never be reattached, so recovery means binding to a
+    // brand new page. The handler is supplied by the bot layer (it owns the
+    // BrowserManager); without one, a detach stays fatal as before.
+    this.recoveryHandler = null;
+    this.perfPrefs = { blockResources: false, turbo: false };
+    this.recoverAttempts = 0;
+    this.recoverInFlight = null;
+
     // Disable background throttling via CDP immediately to prevent performance drops when tab is inactive
     this.disableBackgroundThrottling().catch(() => { });
   }
@@ -41,6 +50,8 @@ class PageController {
     this.blockingEnabled = true;
 
     await this.page.setRequestInterception(true);
+
+    const blockGameAssets = config.get("stealth.block_game_assets", false);
 
     this.requestHandler = (req) => {
       const url = req.url().toLowerCase();
@@ -58,7 +69,15 @@ class PageController {
         url.includes("ads.") ||
         url.includes("/ads/");
 
-      if (isTracker || ["image", "media", "font"].includes(resourceType)) {
+      // Blocking the game's own sprites/audio is visible to the game server,
+      // not just to the network: a client that fetches the battle JSON but
+      // never the assets that go with it has no plausible human explanation.
+      // Third-party trackers are always safe to drop; game assets only go when
+      // the operator explicitly asks for the speed.
+      const isGameAsset =
+        ["image", "media", "font"].includes(resourceType) && !isTracker;
+
+      if (isTracker || (isGameAsset && blockGameAssets)) {
         req.abort();
       } else {
         req.continue();
@@ -66,7 +85,11 @@ class PageController {
     };
 
     this.page.on("request", this.requestHandler);
-    this.logger.info("[Core] State: Resource blocking active (Images/Media)");
+    this.logger.info(
+      blockGameAssets
+        ? "[Core] State: Resource blocking active (trackers + game assets)"
+        : "[Core] State: Resource blocking active (trackers only — set stealth.block_game_assets for images/media)"
+    );
   }
 
   /**
@@ -275,10 +298,14 @@ class PageController {
    * @param {boolean} [options.fast=false] - If true, skips human-like delays and reduces mouse resolution.
    */
   async clickSafe(selector, options = {}) {
+    // Global slow-down lever. Scales only the *default* pauses around a click —
+    // call sites that pass an explicit delay are usually racing a network
+    // response, so stretching those would break them rather than slow them.
+    const scale = config.get("pacing.speed_scale", 1);
     const {
       waitAfter = true,
-      delay = randomDelay(100, 300),
-      preDelay = randomDelay(200, 500),
+      delay = Math.round(randomDelay(100, 300) * scale),
+      preDelay = Math.round(randomDelay(200, 500) * scale),
       maxRetries = 3,
       timeout = 5000,
       silent = false,
@@ -401,6 +428,102 @@ class PageController {
   }
 
   /**
+   * Registers the callback used to obtain a replacement page after a detach.
+   * @param {(() => Promise<import('puppeteer').Page|null>)|null} handler
+   */
+  setRecoveryHandler(handler) {
+    this.recoveryHandler = typeof handler === "function" ? handler : null;
+  }
+
+  /**
+   * Binds this controller to a new Page. Every page-scoped flag is reset because
+   * request interception, injected CSS and CDP overrides all died with the old frame.
+   * @param {import('puppeteer').Page} page - Freshly acquired page.
+   */
+  async rebind(page) {
+    this.page = page;
+    this.detachedState = false;
+    this.blockingEnabled = false;
+    this.turboEnabled = false;
+    this.requestHandler = null;
+    this.lastMousePos = { x: 0, y: 0 };
+
+    // Keeps the emitter instance (and its bot subscriptions) alive
+    this.network.rebind(page);
+
+    await this.disableBackgroundThrottling().catch(() => { });
+
+    if (this.perfPrefs.blockResources) {
+      await this.enableResourceBlocking().catch((e) =>
+        this.logger.warn("[Core] Failed to restore resource blocking", e),
+      );
+    }
+    if (this.perfPrefs.turbo) {
+      await this.enableTurboCSS().catch((e) =>
+        this.logger.warn("[Core] Failed to restore turbo CSS", e),
+      );
+    }
+  }
+
+  /**
+   * Attempts to survive a detached frame by acquiring a fresh page and rebinding.
+   * Detached Frame objects are permanently dead — this is the only recovery path.
+   * @returns {Promise<boolean>} True if the controller is usable again.
+   */
+  async recover() {
+    if (!this.recoveryHandler) return false;
+    if (this.recoverInFlight) return this.recoverInFlight;
+
+    const maxAttempts = config.get("recovery.max_attempts", 5);
+    if (this.recoverAttempts >= maxAttempts) {
+      this.logger.error(
+        `[Recovery] Giving up after ${this.recoverAttempts} rebind attempts`,
+      );
+      return false;
+    }
+
+    this.recoverAttempts++;
+    this.recoverInFlight = (async () => {
+      this.logger.warn(
+        `[Recovery] Frame detached — rebinding to a new page (attempt ${this.recoverAttempts}/${maxAttempts})`,
+      );
+      try {
+        const page = await this.recoveryHandler();
+        if (!page) {
+          this.logger.error("[Recovery] No replacement page available");
+          return false;
+        }
+        await this.rebind(page);
+        this.logger.info("[Recovery] Page rebound — resuming automation");
+        return true;
+      } catch (e) {
+        this.logger.error(`[Recovery] Rebind failed: ${e.message}`);
+        return false;
+      } finally {
+        this.recoverInFlight = null;
+      }
+    })();
+
+    return this.recoverInFlight;
+  }
+
+  /**
+   * True when the error indicates the frame/page is permanently gone and only a
+   * rebind can restore control.
+   * @param {Error} error
+   * @returns {boolean}
+   */
+  isDetachedError(error) {
+    const message = error?.message || "";
+    return (
+      message === "DETACHED_FRAME" ||
+      message.includes("detached Frame") ||
+      message.includes("Frame was detached") ||
+      message.includes("Execution context is not available in detached frame")
+    );
+  }
+
+  /**
    * Signals a fatal frame detachment, which usually requires a bot restart.
    * @param {Error} error - The source detachment error.
    */
@@ -471,10 +594,11 @@ class PageController {
           ...options,
         });
       } catch (error) {
-        const isDetachedFrame = error.message?.includes("detached Frame") ||
-                               error.message?.includes("Execution context is not available in detached frame");
+        if (this.isDetachedError(error)) {
+          // The Page object is dead; retrying on it can never succeed. Swap in a
+          // fresh page, then let the loop retry the navigation on that page.
+          if (await this.recover()) continue;
 
-        if (isDetachedFrame) {
           this.logger.error(`[Critical] Frame detached - cannot retry navigation`);
           throw new Error("DETACHED_FRAME");
         }

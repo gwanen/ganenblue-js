@@ -2,9 +2,22 @@
 
 const profiles = ['p1', 'p2'];
 
+// What the shared max-runs field counts, per bot mode. Modes absent here
+// (auto_quest, daily) hide the field entirely — see data-modes in the template.
+const MAX_RUNS_LABELS = {
+    quest: 'Max Quests',
+    free_quest: 'Max Quests',
+    raid: 'Max Raids',
+    replicard: 'Max Runs',
+    xeno_replicard: 'Max Runs',
+    skip: 'Max Skips'
+};
+
 const profileState = {
     p1: {
         isRunning: false,
+        isPaused: false,
+        pauseReason: null,
         isBrowserOpen: false,
         startTime: null,
         stats: { completed: 0, battleCount: 0, avgBattleTime: 0 },
@@ -12,6 +25,8 @@ const profileState = {
     },
     p2: {
         isRunning: false,
+        isPaused: false,
+        pauseReason: null,
         isBrowserOpen: false,
         startTime: null,
         stats: { completed: 0, battleCount: 0, avgBattleTime: 0 },
@@ -99,6 +114,24 @@ function debouncedSave(pid) {
     _saveTimers[pid] = setTimeout(() => saveProfileSettings(pid), 500);
 }
 
+// Both profile columns come from one <template>. Keeping a single copy of the
+// markup means a control added once shows up for every profile, and the two
+// columns can't drift apart.
+function buildProfileColumns() {
+    const tpl = document.getElementById('tpl-profile-column');
+    const host = document.querySelector('.split-view');
+    if (!tpl || !host) return;
+
+    profiles.forEach((pid, i) => {
+        const markup = tpl.innerHTML
+            .replace(/__PID__/g, pid)
+            .replace(/__NUM__/g, String(i + 1));
+        const holder = document.createElement('div');
+        holder.innerHTML = markup;
+        host.appendChild(holder.firstElementChild);
+    });
+}
+
 // Populate DOM cache — called after DOMContentLoaded
 function initDomCache() {
     dom.global.btnShowLogs = document.getElementById('btn-show-logs');
@@ -120,28 +153,24 @@ function getProfileElements(pid) {
         btnLaunch: document.getElementById(`btn-launch-${pid}`),
         btnStart: document.getElementById(`btn-start-${pid}`),
         btnStop: document.getElementById(`btn-stop-${pid}`),
+        btnHint: document.getElementById(`btn-hint-${pid}`),
         statusBadge: document.getElementById(`status-badge-${pid}`),
         // Settings
         mode: document.getElementById(`bot-mode-${pid}`),
         questUrl: document.getElementById(`quest-url-${pid}`),
-        questUrlGroup: document.getElementById(`quest-url-group-${pid}`),
         questUrlError: document.getElementById(`quest-url-error-${pid}`),
         replicardUrl: document.getElementById(`replicard-url-${pid}`),
-        replicardUrlGroup: document.getElementById(`replicard-url-group-${pid}`),
         replicardUrlError: document.getElementById(`replicard-url-error-${pid}`),
         honorTarget: document.getElementById(`honor-target-${pid}`),
-        honorGroup: document.getElementById(`honor-target-group-${pid}`),
         raidTarget: document.getElementById(`raid-target-${pid}`),
-        raidTargetGroup: document.getElementById(`raid-target-group-${pid}`),
         maxRuns: document.getElementById(`max-runs-${pid}`),
         maxRunsLabel: document.getElementById(`max-runs-label-${pid}`),
         // Daily (Quest Skip)
-        dailyGroup: document.getElementById(`daily-group-${pid}`),
         dailyList: document.getElementById(`daily-list-${pid}`),
+        dailyError: document.getElementById(`daily-error-${pid}`),
         dailyRepeat: document.getElementById(`daily-repeat-${pid}`),
         // Zone (Xeno)
         zone: document.getElementById(`zone-${pid}`),
-        zoneGroup: document.getElementById(`zone-group-${pid}`),
         battleMode: document.getElementById(`battle-mode-${pid}`),
         // Browser Settings
         browserType: document.getElementById(`browser-type-${pid}`),
@@ -153,13 +182,16 @@ function getProfileElements(pid) {
         statAvgTurns: document.getElementById(`avg-turns-${pid}`),
         statLastBattle: document.getElementById(`stat-last-battle-${pid}`),
         statRunTimer: document.getElementById(`run-timer-${pid}`),
+        statsState: document.getElementById(`stats-state-${pid}`),
         statRunRate: document.getElementById(`run-rate-${pid}`),
         statRedChests: document.getElementById(`stat-red-chests-${pid}`),
         statBlueChests: document.getElementById(`stat-blue-chests-${pid}`),
         statGoldBricks: document.getElementById(`stat-gold-bricks-${pid}`),
         // Credentials
         email: document.getElementById(`mobage-email-${pid}`),
+        emailError: document.getElementById(`mobage-email-error-${pid}`),
         password: document.getElementById(`mobage-password-${pid}`),
+        passwordError: document.getElementById(`mobage-password-error-${pid}`),
         discordWebhook: document.getElementById(`discord-webhook-${pid}`),
         btnSaveCreds: document.getElementById(`btn-save-credentials-${pid}`),
         // Phase 11: Performance
@@ -169,7 +201,13 @@ function getProfileElements(pid) {
 
 // === Initialization ===
 document.addEventListener('DOMContentLoaded', async () => {
+    buildProfileColumns();
     initDomCache();
+
+    // Apply mode visibility before the first await below. The template ships
+    // every field unhidden, so without this pass they all flash on screen while
+    // the daily-quest IPC and saved settings load.
+    for (const pid of profiles) updateFormVisibility(pid);
 
     // Load Settings & Credentials
     loadGlobalSettings();
@@ -233,7 +271,13 @@ async function renderDailyQuests(pid) {
         label.appendChild(span);
         els.dailyList.appendChild(label);
 
-        input.addEventListener('change', () => debouncedSave(pid));
+        input.addEventListener('change', () => {
+            debouncedSave(pid);
+            // Ticking a quest clears the "select at least one" error.
+            if (getSelectedDailyQuests(pid).length > 0) {
+                setFieldError(null, els.dailyError, '');
+            }
+        });
     }
 }
 
@@ -254,6 +298,53 @@ function applyDailySelection(pid, selected) {
     });
 }
 
+// === Validation ===
+//
+// Every field problem is reported the same way: marked red with a message
+// beside the input it belongs to. Toasts are reserved for async/system events,
+// where there is no field to point at.
+
+const GBF_HOST = 'game.granbluefantasy.jp';
+
+function setFieldError(input, errorEl, message) {
+    if (errorEl) {
+        if (message) errorEl.textContent = message;
+        errorEl.classList.toggle('show', Boolean(message));
+    }
+    if (input) input.classList.toggle('input-error', Boolean(message));
+}
+
+function checkUrlField(input, errorEl, required) {
+    const url = input.value.trim();
+    let message = '';
+    if (!url) {
+        if (required) message = 'Required';
+    } else if (!url.includes(GBF_HOST)) {
+        message = `Must be a ${GBF_HOST} link`;
+    }
+    setFieldError(input, errorEl, message);
+    return !message;
+}
+
+// Returns the element to send the user to, or null when the profile is valid.
+function validateStart(pid) {
+    const els = dom[pid];
+    const mode = els.mode.value;
+    const needsQuestUrl = mode === 'quest' || mode === 'free_quest';
+    const needsReplicardUrl = mode === 'replicard' || mode === 'xeno_replicard';
+
+    const questOk = checkUrlField(els.questUrl, els.questUrlError, needsQuestUrl);
+    const replicardOk = checkUrlField(els.replicardUrl, els.replicardUrlError, needsReplicardUrl);
+
+    const noDailyPicked = mode === 'daily' && getSelectedDailyQuests(pid).length === 0;
+    setFieldError(null, els.dailyError, noDailyPicked ? 'Select at least one quest' : '');
+
+    if (needsQuestUrl && !questOk) return els.questUrl;
+    if (needsReplicardUrl && !replicardOk) return els.replicardUrl;
+    if (noDailyPicked) return els.dailyList;
+    return null;
+}
+
 // === Profile Logic ===
 
 function setupProfileListeners(pid) {
@@ -262,7 +353,14 @@ function setupProfileListeners(pid) {
     // Launch Browser
     els.btnLaunch.addEventListener('click', async () => {
         if (profileState[pid].isBrowserOpen) {
-            if (!confirm(`Close browser for ${pid}?`)) return;
+            const name = els.nameInput ? els.nameInput.value.trim() : pid;
+            const ok = await confirmDialog(
+                profileState[pid].isRunning
+                    ? `${name} is still running. Close its browser and stop the bot?`
+                    : `Close the browser for ${name}?`,
+                'Close Browser'
+            );
+            if (!ok) return;
             setLoading(els.btnLaunch, true, '⏳');
             await window.electronAPI.closeBrowser(pid);
             profileState[pid].isBrowserOpen = false;
@@ -281,9 +379,9 @@ function setupProfileListeners(pid) {
             setLoading(els.btnLaunch, false);
             if (res.success) {
                 profileState[pid].isBrowserOpen = true;
-                log(pid, `Browser launched (${browserType})`, 'success');
+                log(pid, `Browser open (${browserType})`, 'success');
             } else {
-                log(pid, `Launch failed: ${res.message}`, 'error');
+                log(pid, `Could not open the browser: ${res.message}`, 'error');
             }
         }
         updateProfileUI(pid);
@@ -295,9 +393,9 @@ function setupProfileListeners(pid) {
         const blockResourcesEl = document.getElementById(`block-resources-${pid}`);
         if (blockResourcesEl) {
             const blockResources = blockResourcesEl.checked;
-            log(pid, `Image Blocking: ${blockResources ? 'ENABLED (Fast Mode)' : 'DISABLED (Normal Mode)'}`, blockResources ? 'success' : 'info');
+            log(pid, blockResources ? 'Images blocked — pages load faster' : 'Images loading normally', blockResources ? 'success' : 'info');
         } else {
-            log(pid, `[Warning] Image Blocking setting not found, defaulting to OFF`, 'warning');
+            log(pid, 'Could not read the Block Images setting — images will load', 'warn');
         }
 
         const settings = {
@@ -319,18 +417,10 @@ function setupProfileListeners(pid) {
             dailyRepeat: els.dailyRepeat ? els.dailyRepeat.checked : true
         };
 
-        if (settings.botMode === 'daily' && settings.dailyQuests.length === 0) {
-            showToast('Select at least one daily quest', 'error');
-            return;
-        }
-
-        if ((settings.botMode === 'quest' || settings.botMode === 'free_quest') && !settings.questUrl) {
-            showToast('Quest URL required', 'error');
-            return;
-        }
-
-        if ((settings.botMode === 'replicard' || settings.botMode === 'xeno_replicard') && !els.replicardUrl.value.trim()) {
-            showToast('Replicard URL required', 'error');
+        const invalid = validateStart(pid);
+        if (invalid) {
+            invalid.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            if (invalid.focus) invalid.focus();
             return;
         }
 
@@ -342,13 +432,13 @@ function setupProfileListeners(pid) {
         profileState[pid].isRunning = true;
         profileState[pid].startTime = Date.now();
         updateProfileUI(pid);
-        log(pid, 'Starting bot...', 'info');
+        log(pid, 'Starting…', 'info');
 
         const res = await window.electronAPI.startBot(pid, settings);
         if (!res.success) {
             profileState[pid].isRunning = false;
             updateProfileUI(pid);
-            log(pid, `Start failed: ${res.message}`, 'error');
+            log(pid, `Could not start: ${res.message}`, 'error');
         }
     });
 
@@ -357,12 +447,14 @@ function setupProfileListeners(pid) {
         if (profileState[pid].isPaused) {
             await window.electronAPI.resumeBot(pid);
             profileState[pid].isPaused = false;
+            profileState[pid].pauseReason = null;
             updateProfileUI(pid);
             log(pid, 'Bot resumed', 'info');
         } else {
             await window.electronAPI.stopBot(pid);
             profileState[pid].isRunning = false;
             profileState[pid].isPaused = false;
+            profileState[pid].pauseReason = null;
             updateProfileUI(pid);
             log(pid, 'Bot stopped', 'warn');
         }
@@ -375,10 +467,22 @@ function setupProfileListeners(pid) {
         const email = els.email.value.trim();
         const password = els.password.value;
         const discordWebhook = els.discordWebhook ? els.discordWebhook.value.trim() : '';
-        if (!email || !password) return showToast('Email & Password required', 'warn');
+
+        setFieldError(els.email, els.emailError, email ? '' : 'Required');
+        setFieldError(els.password, els.passwordError, password ? '' : 'Required');
+        if (!email || !password) {
+            (email ? els.password : els.email).focus();
+            return;
+        }
+
         await window.electronAPI.saveCredentials(pid, { email, password, discordWebhook });
         log(pid, 'Credentials saved', 'success');
+        showToast('Credentials saved', 'success');
     });
+
+    // Clear the required-field marks as soon as the user types.
+    els.email.addEventListener('input', () => setFieldError(els.email, els.emailError, ''));
+    els.password.addEventListener('input', () => setFieldError(els.password, els.passwordError, ''));
 
     // Settings Change (Auto-Save)
     // Auto-save settings on change
@@ -406,19 +510,14 @@ function setupProfileListeners(pid) {
         }
     });
 
-    // URL Validation
+    // Live URL feedback. Empty is not flagged while typing — only on Start,
+    // where validateStart() knows which field the current mode requires.
     els.questUrl.addEventListener('input', () => {
-        const url = els.questUrl.value;
-        const valid = !url || url.includes('game.granbluefantasy.jp');
-        els.questUrlError.classList.toggle('show', !valid);
-        els.questUrl.classList.toggle('input-error', !valid);
+        checkUrlField(els.questUrl, els.questUrlError, false);
     });
 
     els.replicardUrl.addEventListener('input', () => {
-        const url = els.replicardUrl.value;
-        const valid = !url || url.includes('game.granbluefantasy.jp');
-        els.replicardUrlError.classList.toggle('show', !valid);
-        els.replicardUrl.classList.toggle('input-error', !valid);
+        checkUrlField(els.replicardUrl, els.replicardUrlError, false);
     });
 }
 
@@ -426,23 +525,42 @@ function updateProfileUI(pid) {
     const s = profileState[pid];
     const els = dom[pid];
 
-    // Status Badge
-    els.statusBadge.textContent = s.isPaused ? 'CAPTCHA' : (s.isRunning ? 'Running' : 'Stopped');
-    els.statusBadge.className = `status-badge status-${s.isPaused ? 'Paused' : (s.isRunning ? 'Running' : 'Stopped')}`;
+    // Status Badge — a pause is not always a CAPTCHA, so show what the bot
+    // actually reported and fall back to a neutral label.
+    const state = s.isPaused ? 'Paused' : (s.isRunning ? 'Running' : 'Stopped');
+    els.statusBadge.textContent = s.isPaused ? (s.pauseReason || 'Paused') : state;
+    els.statusBadge.className = `status-badge status-${state}`;
+    els.statusBadge.title = s.isPaused && s.pauseReason
+        ? `Paused: ${s.pauseReason}`
+        : state;
 
     // Buttons
     els.btnLaunch.textContent = s.isBrowserOpen ? '❌' : '🌐';
     els.btnLaunch.title = s.isBrowserOpen ? 'Close Browser' : 'Open Browser';
     els.btnStart.disabled = s.isRunning || !s.isBrowserOpen;
     els.btnStop.disabled = !s.isRunning;
+
+    // A greyed-out Start with no explanation reads as broken — say why.
+    if (s.isRunning) {
+        els.btnStart.title = 'Already running';
+    } else if (!s.isBrowserOpen) {
+        els.btnStart.title = 'Open the browser first';
+    } else {
+        els.btnStart.title = 'Start farming';
+    }
+    if (els.btnHint) els.btnHint.hidden = s.isBrowserOpen || s.isRunning;
+
+    // Status updates stop arriving once the bot stops, so refresh the
+    // live/last-session label here too.
+    updateStatsState(pid);
     
     // Toggle Stop/Resume icon
     if (s.isPaused) {
         els.btnStop.classList.add('btn-resume');
-        els.btnStop.title = 'Resume Bot';
+        els.btnStop.title = 'Resume';
     } else {
         els.btnStop.classList.remove('btn-resume');
-        els.btnStop.title = 'Stop Bot';
+        els.btnStop.title = 'Stop';
     }
 
     // Form Visibility
@@ -452,32 +570,19 @@ function updateProfileUI(pid) {
 function updateFormVisibility(pid) {
     const els = dom[pid];
     const mode = els.mode.value;
-    const isQuest = mode === 'quest' || mode === 'free_quest';
-    const isReplicard = mode === 'replicard' || mode === 'xeno_replicard';
-    const isSkip = mode === 'skip';
-    const isAutoQuest = mode === 'auto_quest';
-    const isDaily = mode === 'daily';
+    const col = document.getElementById(`col-${pid}`);
+    if (!col) return;
 
-    els.questUrlGroup.style.display = isQuest ? 'block' : 'none';
-    els.replicardUrlGroup.style.display = isReplicard ? 'block' : 'none';
-    els.honorGroup.style.display = mode === 'raid' ? 'block' : 'none';
-    els.raidTargetGroup.style.display = mode === 'raid' ? 'block' : 'none';
-    els.zoneGroup.style.display = mode === 'xeno_replicard' ? 'block' : 'none';
-    if (els.dailyGroup) els.dailyGroup.style.display = isDaily ? 'block' : 'none';
-    // Auto Quest, Skip and Daily have no battle mode. Auto Quest and Daily run
-    // until stopped / until the list is exhausted, so no max-runs field either.
-    els.battleMode.parentElement.style.display = (isSkip || isAutoQuest || isDaily) ? 'none' : 'block';
-    if (els.maxRuns) {
-        els.maxRuns.parentElement.style.display = (isAutoQuest || isDaily) ? 'none' : 'block';
-    }
+    // Which modes a field belongs to is declared in the template's data-modes
+    // attribute. Adding a bot mode means editing markup, not this function.
+    // (Auto Quest, Skip and Daily have no battle mode; Auto Quest and Daily run
+    // until stopped / until the list is exhausted, so no max-runs field either.)
+    col.querySelectorAll('[data-modes]').forEach(el => {
+        el.hidden = !el.dataset.modes.split(/\s+/).includes(mode);
+    });
 
-    const label = els.maxRunsLabel;
-    if (label) {
-        if (isQuest) label.textContent = 'Max Quests';
-        else if (mode === 'raid') label.textContent = 'Max Raids';
-        else if (mode === 'replicard') label.textContent = 'Max Runs';
-        else if (mode === 'xeno_replicard') label.textContent = 'Max Runs';
-        else if (mode === 'skip') label.textContent = 'Max Skips';
+    if (els.maxRunsLabel) {
+        els.maxRunsLabel.textContent = MAX_RUNS_LABELS[mode] || 'Max Runs';
     }
 }
 
@@ -530,35 +635,68 @@ function updateStatsDisplay(pid) {
         } else {
             els.statRunRate.textContent = '0.0/h';
         }
-    } else if (!profileState[pid].isRunning) {
-
-        // Keep last values or reset? Usually reset on stop/start, so keeping last known is fine for now
-        // or we could show static if we stored end time.
-        // For now, if stopped, we might want to just show what we have, but time won't update.
     }
+    // When stopped the numbers stay put on purpose — they are the last
+    // session's result. The header below says so, rather than leaving a frozen
+    // timer looking like a hung bot.
 
     // Chest counters (raid mode only — always update when data present)
     if (els.statRedChests) els.statRedChests.textContent = s.redChests ?? 0;
     if (els.statBlueChests) els.statBlueChests.textContent = s.blueChests ?? 0;
     if (els.statGoldBricks) els.statGoldBricks.textContent = s.goldBricks ?? 0;
+
+    updateStatsState(pid);
+}
+
+// Labels the stats block as live, paused, or a finished session's leftovers.
+function updateStatsState(pid) {
+    const el = dom[pid].statsState;
+    if (!el) return;
+
+    const p = profileState[pid];
+    const hasData = Boolean(p.startTime) || (p.stats && p.stats.completed > 0);
+
+    let label = 'Idle';
+    let cls = '';
+    if (p.isPaused) {
+        label = 'Paused';
+        cls = 'is-paused';
+    } else if (p.isRunning) {
+        label = 'Live';
+        cls = 'is-live';
+    } else if (hasData) {
+        label = 'Last session';
+        cls = 'is-past';
+    }
+
+    el.textContent = label;
+    el.className = `stats-state ${cls}`.trim();
 }
 
 // === Global / Shared Logic ===
 
+// The logs dock shares vertical space with the profile columns, so its
+// open/closed state is worth remembering between sessions.
+function setLogsVisible(visible) {
+    const panel = dom.global.logsPanel;
+    const btn = dom.global.btnShowLogs;
+
+    panel.classList.toggle('hidden', !visible);
+    // 📜 = Scroll (Show), ✕ = Close (Hide)
+    btn.textContent = visible ? '✕' : '📜';
+    btn.title = visible ? 'Hide Logs' : 'Show Logs';
+    localStorage.setItem('logs_open', visible ? '1' : '0');
+
+    // Window may have shrunk while closed — re-clamp before it takes space.
+    if (visible && window.applyLogsHeight) window.applyLogsHeight();
+}
+
 function setupGlobalListeners() {
     dom.global.btnShowLogs.addEventListener('click', () => {
-        // Toggle behavior
-        dom.global.logsPanel.classList.toggle('hidden');
-        // 📜 = Scroll (Show), ✕ = Close (Hide)
-        dom.global.btnShowLogs.textContent = dom.global.logsPanel.classList.contains('hidden') ? '📜' : '✕';
-        dom.global.btnShowLogs.title = dom.global.logsPanel.classList.contains('hidden') ? 'Show Logs' : 'Hide Logs';
+        setLogsVisible(dom.global.logsPanel.classList.contains('hidden'));
     });
 
-    dom.global.btnCloseLogs.addEventListener('click', () => {
-        dom.global.logsPanel.classList.add('hidden');
-        dom.global.btnShowLogs.textContent = '📜';
-        dom.global.btnShowLogs.title = 'Show Logs';
-    });
+    dom.global.btnCloseLogs.addEventListener('click', () => setLogsVisible(false));
 
     dom.global.btnClearLogs.addEventListener('click', () => {
         const activeTab = window.activeLogTab || 'p1';
@@ -577,24 +715,26 @@ function setupGlobalListeners() {
             const splitView = document.querySelector('.split-view');
             const colP2 = document.getElementById('col-p2');
 
+            // Column count lives in the `single-profile` class, not an inline
+            // style — an inline value would beat the narrow-window media query.
             if (colP2.style.display === 'none') {
                 // Show Dual
                 colP2.style.display = 'flex';
-                splitView.style.gridTemplateColumns = '1fr 1fr';
+                splitView.classList.remove('single-profile');
                 dom.global.btnToggleP2.textContent = '👁️'; // Keep eye icon
                 dom.global.btnToggleP2.title = 'Hide Profile 2';
                 // Show Title
                 document.querySelector('.header h1').style.display = 'block';
-                window.electronAPI.resizeWindow(460, 700);
+                window.electronAPI.resizeWindow(520, null);
             } else {
                 // Hide Single
                 colP2.style.display = 'none';
-                splitView.style.gridTemplateColumns = '1fr';
+                splitView.classList.add('single-profile');
                 dom.global.btnToggleP2.textContent = '👁️'; // Keep eye icon
                 dom.global.btnToggleP2.title = 'Show Profile 2';
                 // Hide Title
                 document.querySelector('.header h1').style.display = 'none';
-                window.electronAPI.resizeWindow(230, 700);
+                window.electronAPI.resizeWindow(280, null);
             }
         });
     }
@@ -672,12 +812,16 @@ if (window.electronAPI) {
             if (data.status === 'Stopped' || data.status === 'Error') {
                 profileState[pid].isRunning = false;
                 profileState[pid].isPaused = false;
+                profileState[pid].pauseReason = null;
             } else if (data.status === 'Paused') {
                 profileState[pid].isRunning = true;
                 profileState[pid].isPaused = true;
+                // Why we paused comes from the bot; don't assume CAPTCHA.
+                profileState[pid].pauseReason = (data.stats && data.stats.pauseReason) || null;
             } else if (data.status === 'Running') {
                 profileState[pid].isRunning = true;
                 profileState[pid].isPaused = false;
+                profileState[pid].pauseReason = null;
             }
 
             // Update stats if provided
@@ -765,7 +909,7 @@ function playAlertSound() {
 // === Persistence ===
 
 function loadGlobalSettings() {
-    // e.g. compact mode
+    setLogsVisible(localStorage.getItem('logs_open') === '1');
 }
 
 async function loadProfileSettings(pid) {
@@ -864,6 +1008,44 @@ async function loadCredentials(pid) {
 }
 
 // === Helpers ===
+
+// In-app replacement for window.confirm(), which blocks the renderer thread
+// and draws in OS chrome that ignores the app's theme.
+function confirmDialog(message, confirmLabel = 'Confirm') {
+    return new Promise(resolve => {
+        const backdrop = document.getElementById('confirm-backdrop');
+        const btnOk = document.getElementById('confirm-ok');
+        const btnCancel = document.getElementById('confirm-cancel');
+        if (!backdrop) return resolve(window.confirm(message));
+
+        document.getElementById('confirm-message').textContent = message;
+        btnOk.textContent = confirmLabel;
+        backdrop.hidden = false;
+        btnOk.focus();
+
+        const close = (result) => {
+            backdrop.hidden = true;
+            btnOk.removeEventListener('click', onOk);
+            btnCancel.removeEventListener('click', onCancel);
+            backdrop.removeEventListener('mousedown', onBackdrop);
+            document.removeEventListener('keydown', onKey);
+            resolve(result);
+        };
+        const onOk = () => close(true);
+        const onCancel = () => close(false);
+        const onBackdrop = (e) => { if (e.target === backdrop) close(false); };
+        const onKey = (e) => {
+            if (e.key === 'Escape') close(false);
+            else if (e.key === 'Enter') close(true);
+        };
+
+        btnOk.addEventListener('click', onOk);
+        btnCancel.addEventListener('click', onCancel);
+        backdrop.addEventListener('mousedown', onBackdrop);
+        document.addEventListener('keydown', onKey);
+    });
+}
+
 function setLoading(btn, isLoading, text) {
     if (isLoading) {
         btn.dataset.original = btn.innerHTML;

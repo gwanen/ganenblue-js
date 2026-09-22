@@ -3,7 +3,7 @@ import { sleep } from '../utils/random.js';
 import { createScopedLogger } from '../utils/logger.js';
 import config from '../utils/config.js';
 import notifier from '../utils/notifier.js';
-import { applyPerformanceOptions, computeRate } from './bot-common.js';
+import { applyPerformanceOptions, computeRate, recoverIfDetached } from './bot-common.js';
 
 /**
  * Auto-advances story quests by polling for the scene-skip, skip, and
@@ -31,6 +31,7 @@ class AutoQuestBot {
         this.clickCount = 0;      // total buttons clicked
         this.isRunning = false;
         this.isPaused = false;
+        this.pauseReason = null;
         this.startTime = null;
         this.lastClickTime = 0;
 
@@ -58,6 +59,8 @@ class AutoQuestBot {
                 try {
                     await this.pollAndClick();
                 } catch (cycleError) {
+                    if (await recoverIfDetached(this, cycleError)) continue;
+
                     if (this.controller.isNetworkError(cycleError)) {
                         this.logger.warn(`[Auto Quest] Transient error during poll. Retrying: ${cycleError.message}`);
                     } else {
@@ -144,13 +147,15 @@ class AutoQuestBot {
         return key;
     }
 
-    pause() {
+    pause(reason) {
         this.isPaused = true;
+        this.pauseReason = reason || 'Paused';
         this.logger.info('[Auto Quest] Bot paused');
     }
 
     resume() {
         this.isPaused = false;
+        this.pauseReason = null;
         this.logger.info('[Auto Quest] Bot resumed');
     }
 
@@ -171,6 +176,7 @@ class AutoQuestBot {
             completedQuests: this.questsCompleted,
             isRunning: this.isRunning,
             isPaused: this.isPaused,
+            pauseReason: this.pauseReason || null,
             startTime: this.startTime,
             avgBattleTime: 0,
             avgTurns: 0,

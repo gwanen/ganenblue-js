@@ -5,6 +5,7 @@ import {
     applyPerformanceOptions,
     checkBattleCaptcha,
     parseRewardChests,
+    recoverIfDetached,
 } from '../src/bot/bot-common.js';
 
 describe('computeRate', () => {
@@ -47,6 +48,8 @@ describe('applyPerformanceOptions', () => {
         controller = {
             enableResourceBlocking: jest.fn().mockResolvedValue(),
             enableTurboCSS: jest.fn().mockResolvedValue(),
+            setRecoveryHandler: jest.fn(),
+            perfPrefs: { blockResources: false, turbo: false },
         };
         logger = { info: jest.fn(), warn: jest.fn() };
     });
@@ -61,6 +64,46 @@ describe('applyPerformanceOptions', () => {
         applyPerformanceOptions({ controller, logger, options: { blockResources: false, turboMode: false } });
         expect(controller.enableResourceBlocking).not.toHaveBeenCalled();
         expect(controller.enableTurboCSS).not.toHaveBeenCalled();
+    });
+
+    test('records the toggles so a post-detach rebind can replay them', () => {
+        applyPerformanceOptions({ controller, logger, options: { blockResources: true, turboMode: false } });
+        expect(controller.perfPrefs).toEqual({ blockResources: true, turbo: false });
+    });
+
+    test('passes the recovery handler through to the controller', () => {
+        const onRecover = jest.fn();
+        applyPerformanceOptions({ controller, logger, options: { onRecover } });
+        expect(controller.setRecoveryHandler).toHaveBeenCalledWith(onRecover);
+    });
+});
+
+describe('recoverIfDetached', () => {
+    function makeBot({ detached, recovered }) {
+        return {
+            logger: { info: jest.fn(), warn: jest.fn(), debug: jest.fn() },
+            controller: {
+                isDetachedError: jest.fn().mockReturnValue(detached),
+                recover: jest.fn().mockResolvedValue(recovered),
+            },
+        };
+    }
+
+    test('ignores errors that are not frame detachments', async () => {
+        const bot = makeBot({ detached: false, recovered: true });
+        await expect(recoverIfDetached(bot, new Error('Navigation timeout'))).resolves.toBe(false);
+        expect(bot.controller.recover).not.toHaveBeenCalled();
+    });
+
+    test('rebinds and reports success on a detached frame', async () => {
+        const bot = makeBot({ detached: true, recovered: true });
+        await expect(recoverIfDetached(bot, new Error('DETACHED_FRAME'))).resolves.toBe(true);
+        expect(bot.controller.recover).toHaveBeenCalledTimes(1);
+    });
+
+    test('reports failure when no replacement page could be acquired', async () => {
+        const bot = makeBot({ detached: true, recovered: false });
+        await expect(recoverIfDetached(bot, new Error('DETACHED_FRAME'))).resolves.toBe(false);
     });
 });
 

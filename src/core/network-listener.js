@@ -67,6 +67,21 @@ class NetworkListener extends EventEmitter {
     }
 
     /**
+     * Swaps in a new Page after the old one detached (renderer crash, tab discard,
+     * GPU loss on OS lock). Keeps this emitter instance alive so every bot
+     * subscription registered at construction time survives the swap.
+     * @param {import('puppeteer').Page} page - Freshly acquired page.
+     */
+    rebind(page) {
+        // The old page is already dead — detaching from it is best-effort only
+        try { this.page.off('response', this._handleResponse); } catch { /* dead frame */ }
+
+        this.page = page;
+        this.isListening = false;
+        this.start();
+    }
+
+    /**
      * Removes all internal event listeners.
      */
     clearAllListeners() {

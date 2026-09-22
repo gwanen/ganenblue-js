@@ -116,6 +116,25 @@ ganenblue-js/
   - Event parameters contain raw API response data
 - EventEmitter-based architecture for loose coupling
 
+**StealthEval (`stealth-eval.js`)**
+- `cloakFunction()` — rewrites an evaluated function so puppeteer cannot stamp its
+  `pptr:evaluate;<path>` sourceURL onto it
+- `installStealthEval()` — patches `evaluate`, `evaluateHandle`, `waitForFunction` and
+  `evaluateOnNewDocument` on a page; optionally routes evaluates through the isolated realm.
+  Installed by `BrowserManager` on launch and again after a page recovery
+
+**Fingerprint (`fingerprint.js`)**
+- `deriveIdentity()` — builds a self-consistent identity from the browser's *own* UA
+  (headless marker stripped) plus matching Client Hints metadata (brands, platform,
+  platformVersion). Spoofing a random UA over a real build is worse than no spoofing:
+  it contradicts navigator.platform, the UA-CH headers and the WebGL renderer at once
+- `applyIdentity()` / `applyLocale()` — applies UA + Client Hints in one call, and
+  optionally aligns timezone/Accept-Language with a proxy's exit region
+- `auditFingerprint()` — runs in-page and grades what a detector would see:
+  navigator.webdriver, headless UA, `cdc_`/driver globals, `window.gc`, empty plugins,
+  zero outer dimensions, SwiftShader renderer, UA↔Client-Hints↔platform mismatches,
+  the Notification permission mismatch. Logged once per launch (`stealth.audit_fingerprint`)
+
 **LoginHandler (`login-handler.js`)**
 - Account authentication flow
 - Handles browser cache & session management
@@ -159,6 +178,11 @@ ganenblue-js/
   - HTTP 200 + `raid_id` → one skip consumed; rewards arrive on `/result/content/skip_raid/<raid_id>`
   - HTTP 500 → quest exhausted for the day; bot moves to the next entry
 - Quest list lives in `config/default.yaml` under `daily.quests` (id/name/url/enabled)
+- A rejected skip raises the game's error popup (`エラー` / `Error Code: B-001-…`);
+  the page stays stuck behind it until its OK button is clicked, so the bot dismisses
+  it before moving on. The CAPTCHA popup shares the same class
+  (`.pop-usual.common-pop-error.pop-show`) and is checked first so it is never
+  auto-dismissed — only the header text tells them apart
 - Repeats each quest until it fails (`daily.repeat_until_fail`), capped by `daily.max_attempts_per_quest`
 - Loot tracked via the shared `parseRewardChests()` helper (red/blue chests, gold bricks)
 - Logs a per-quest result table at the end of the session
@@ -178,6 +202,29 @@ ganenblue-js/
 - Scoped loggers for profile tracking: `createScopedLogger('p1')`
 - Contextual prefixes: `[Quest]`, `[Raid]`, `[Error]`, etc.
 - File & console output
+
+### Session Pacing (`src/utils/humanizer.js`)
+
+- `humanDelay()` — log-normal (right-skewed) delays. Uniform `randomDelay()` produces a
+  flat histogram that is itself detectable once enough samples are collected server-side
+- `SessionPacer` — per-session cadence: short pauses every few runs, real breaks every
+  35–70 runs, a fatigue multiplier that stretches delays over ~4h, and a soft session cap
+- `noteCaptcha()` — a CAPTCHA means the session is already scored as suspicious, so the
+  pacer permanently tightens cadence for the rest of the run
+- Configured under `pacing:` in `config/default.yaml`; wired into the QuestBot and RaidBot
+  loops via `pauseBetweenRuns()` in `bot-common.js` (replaced the fixed `sleep(50)`)
+- `pacing.speed_scale` — global multiplier on the default pauses around every click
+  (explicit per-call delays, which race network responses, are left alone)
+- `nextRefreshGap()` — draws the gap before each assist-list refresh. Right-skewed inside
+  `raid.refresh_interval_ms` (most gaps near the low end), with a `refresh_linger_chance`
+  of a much longer pause. Out-of-range draws are **resampled, never clamped**: clamping
+  put ~11% of gaps onto exactly min or max, which is the constant the randomizer exists to
+  avoid — there is a regression test pinning the commonest value under 1%
+- `RaidBot.throttleRefresh()` — enforces that gap inside `refreshRaidSearch()`, so every
+  refresh path obeys it, and credits time the raid cycle already spent. The list is
+  otherwise polled as fast as the loop allows whenever no matching raid is on screen,
+  which is the most server-visible behaviour in the bot. Defaults cap it at ~620
+  refreshes/hour (mean gap ~5.8s); `[0, 0]` restores full-speed polling
 
 ### Notification System (`src/utils/notifier.js`)
 
@@ -249,6 +296,7 @@ Main configuration file. Structure:
 
 ```yaml
 browser:
+  browser_type: chrome   # locally installed Chrome, not the bundled Chromium
   headless: false
   timeout: 30000
   blockImages: false
@@ -341,11 +389,46 @@ Bot can run multiple profiles simultaneously:
 
 ### Stealth Mode
 
-Uses `puppeteer-extra-stealth` plugin to:
-- Hide headless Chrome detection
-- Randomize user agents
-- Avoid bot fingerprinting
-- Evade anti-bot detection
+Layered, in order of how detectors actually weight the signals:
+
+0. **A current browser** — `browser.browser_type: chrome` (default) launches the locally
+   installed, auto-updating Chrome. Puppeteer's bundled Chromium lags real stable by
+   several majors (145 vs 153 when this was set), which is a free staleness signal. The
+   bot keeps its own isolated profile directory, so the personal Chrome profile is untouched
+1. **Coherence first** — `stealth.user_agent_mode: real` (default) keeps the browser's own
+   UA and matching Client Hints. `random` is available but only safe behind a proxy whose
+   region, GPU and fonts match the story the UA tells
+2. **`puppeteer-extra-stealth`** — hides `navigator.webdriver`, patches plugins/permissions
+3. **Audit** — `auditFingerprint()` reports remaining leaks at launch instead of assuming
+   the plugin covered everything
+4. **Behaviour** — `SessionPacer` breaks up the machine-perfect cadence that fingerprint
+   work cannot hide (see Session Pacing above)
+
+**Evaluate-path hardening** (`src/core/stealth-eval.js`, on by default):
+- `cloak_evaluate` — puppeteer stamps `//# sourceURL=pptr:evaluate;<local script path>` on
+  every evaluated function, so any Error raised during that call carries the marker *and
+  this machine's absolute paths* in its stack, readable by the page via `new Error().stack`.
+  Wrapping the function in one that declares its own sourceURL suppresses it (puppeteer
+  only appends when `SOURCE_URL_REGEX` does not already match)
+- `isolated_evaluate` — routes `page.evaluate` through puppeteer's isolated realm, so a page
+  that has hooked DOM methods cannot observe the bot calling them. DOM and `window.location`
+  are shared; only JS globals are not. Safe here because all 33 evaluate sites touch only
+  DOM and `window.location`. Falls back to the main world if the realm is unavailable
+
+Verified against `bot-detector.rebrowser.net` with this project's own launch config:
+`sourceUrlLeak` and `mainWorldExecution` were both red before these fixes and are clean
+after; `runtimeEnableLeak`, `navigatorWebdriver`, `pwInitScripts` and `viewport` were
+already green.
+
+Not a gap on this version: the **Runtime.Enable CDP leak** widely written up in 2024-25
+blog posts. Puppeteer 24.37 no longer triggers it (detector reports green), and the classic
+`Error.stack` getter probe no longer fires on Chrome 145 — the technique is stale. Note
+`rebrowser-patches` does **not** apply to puppeteer-core 24.37 (it targets <= 24.8), and
+downgrading to use it would ship an even older Chromium.
+
+Requests: trackers are always blocked; the game's own images/media/fonts are only blocked
+when `stealth.block_game_assets` is set — a client that fetches battle JSON but never the
+sprites is visible to the game server, not just to the network.
 
 ## Development Notes
 

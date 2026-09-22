@@ -1,11 +1,12 @@
 import PageController from "../core/page-controller.js";
 import BattleHandler from "./battle-handler.js";
 import { sleep } from "../utils/random.js";
+import { nextRefreshGap } from "../utils/humanizer.js";
 import { createScopedLogger } from "../utils/logger.js";
 import config from "../utils/config.js";
 import notifier from "../utils/notifier.js";
 import { isResultUrl, isRaidUrl } from "../utils/game-url.js";
-import { applyPerformanceOptions, computeRate, averageBattleTime, checkBattleCaptcha, parseRewardChests } from "./bot-common.js";
+import { applyPerformanceOptions, computeRate, averageBattleTime, checkBattleCaptcha, parseRewardChests, recoverIfDetached, createPacer, pauseBetweenRuns } from "./bot-common.js";
 
 /**
  * Orchestrates raid-specific bot logic, including list scanning, supporter selection,
@@ -42,6 +43,7 @@ class RaidBot {
         this.raidsCompleted = 0;
         this.isRunning = false;
         this.isPaused = false;
+        this.pauseReason = null;
         this.startTime = null; // set in start(); guarded in getStats() so a pre-start poll is safe
         this.battleTimes = [];
         this.battleTurns = [];
@@ -144,6 +146,7 @@ class RaidBot {
      */
     async start() {
         this.isRunning = true;
+        this.pacer = createPacer(this);
         this.raidsCompleted = 0;
         this.battleTimes = [];
         this.battleTurns = [];
@@ -182,6 +185,8 @@ class RaidBot {
           try {
             success = await this.runSingleRaid();
           } catch (cycleError) {
+            if (await recoverIfDetached(this, cycleError)) continue;
+
             if (this.controller.isNetworkError(cycleError)) {
               this.logger.warn(
                 `[Raid] Transient error during cycle. Retrying: ${cycleError.message}`,
@@ -200,8 +205,9 @@ class RaidBot {
             }
           }
 
-          // Short delay between raids - balanced for browser health
-          await sleep(50);
+          // Human-shaped gap between raids (short pauses, occasional breaks).
+          // Only a completed raid advances the break schedule.
+          await pauseBetweenRuns(this, { counted: success });
         }
     } catch (error) {
         // Graceful exit on browser close/disconnect
@@ -1090,13 +1096,15 @@ class RaidBot {
     return checkBattleCaptcha(this);
   }
 
-  pause() {
+  pause(reason) {
     this.isPaused = true;
+    this.pauseReason = reason || "Paused";
     this.logger.info("[Raid] Bot paused");
   }
 
   resume() {
     this.isPaused = false;
+    this.pauseReason = null;
     this.logger.info("[Raid] Bot resumed");
   }
 
@@ -1180,6 +1188,7 @@ class RaidBot {
             raidsCompleted: this.raidsCompleted,
             isRunning: this.isRunning,
             isPaused: this.isPaused,
+            pauseReason: this.pauseReason || null,
             startTime: this.startTime,
             avgBattleTime: this.getAverageBattleTime(),
             avgTurns: avgTurns,
@@ -1193,7 +1202,67 @@ class RaidBot {
         };
     }
 
+  /**
+   * Waits out the randomized gap owed before the next assist-list refresh.
+   *
+   * The gap for the *next* refresh is sampled right after each one, so the
+   * interval is decided before it is needed and never depends on how long the
+   * previous cycle happened to take.
+   *
+   * @returns {Promise<number>} Ms actually waited.
+   */
+  async throttleRefresh() {
+    // Legacy key: a bare floor, still honored as the low end of the window.
+    const legacyFloor = config.get("raid.min_refresh_interval_ms", 0);
+    const range = config.get("raid.refresh_interval_ms", null);
+    const [min, max] = Array.isArray(range) && range.length === 2
+      ? range
+      : [legacyFloor, legacyFloor];
+
+    if (!min && !max) return 0;
+
+    if (this._nextRefreshGap === undefined) {
+      this._nextRefreshGap = nextRefreshGap({
+        min,
+        max,
+        lingerChance: config.get("raid.refresh_linger_chance", 0.08),
+        lingerMultiplier: config.get("raid.refresh_linger_multiplier", [2, 4]),
+      });
+    }
+
+    let waited = 0;
+    if (this._lastRefreshAt) {
+      const elapsed = Date.now() - this._lastRefreshAt;
+      const remaining = this._nextRefreshGap - elapsed;
+      if (remaining > 0) {
+        this.logger.debug(
+          `[Raid] Refresh gap ${this._nextRefreshGap}ms — waiting ${remaining}ms`,
+        );
+        await sleep(remaining, 15);
+        waited = remaining;
+      }
+    }
+
+    this._lastRefreshAt = Date.now();
+    this._nextRefreshGap = nextRefreshGap({
+      min,
+      max,
+      lingerChance: config.get("raid.refresh_linger_chance", 0.08),
+      lingerMultiplier: config.get("raid.refresh_linger_multiplier", [2, 4]),
+    });
+    return waited;
+  }
+
   async refreshRaidSearch() {
+    // Throttle. The assist list is polled in a tight loop whenever no matching
+    // raid is on screen, which is the most server-visible thing this bot does:
+    // a human cannot re-query the backup list several times a second. The gap is
+    // applied here rather than at the call sites so every refresh path obeys it.
+    //
+    // Each gap is drawn fresh rather than held at a constant floor — a bot that
+    // refreshes every 4000ms exactly is still a metronome, just a slower one.
+    await this.throttleRefresh();
+
     const currentUrl = this.controller.page.url();
     const isOnAssistPage = currentUrl.includes("#quest/assist");
     const refreshBtn = ".btn-search-refresh";

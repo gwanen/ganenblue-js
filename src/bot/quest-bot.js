@@ -5,7 +5,7 @@ import { createScopedLogger } from "../utils/logger.js";
 import config from "../utils/config.js";
 import notifier from "../utils/notifier.js";
 import { isResultUrl, isRaidUrl, isBattleEndUrl } from "../utils/game-url.js";
-import { applyPerformanceOptions, computeRate, averageBattleTime, checkBattleCaptcha } from "./bot-common.js";
+import { applyPerformanceOptions, computeRate, averageBattleTime, checkBattleCaptcha, recoverIfDetached, createPacer, pauseBetweenRuns } from "./bot-common.js";
 
 /**
  * Orchestrates automated quest completion, including navigation, supporter selection,
@@ -40,6 +40,7 @@ class QuestBot {
         this.questsCompleted = 0;
         this.isRunning = false;
         this.isPaused = false;
+        this.pauseReason = null;
         this.battleTimes = [];
         this.battleTurns = [];
         this.totalTurns = 0;
@@ -68,6 +69,7 @@ class QuestBot {
      */
     async start() {
     this.isRunning = true;
+    this.pacer = createPacer(this);
     this.questsCompleted = 0;
     this.battleTimes = []; // Reset battle times on start
     this.battleTurns = []; // Reset battle turns on start
@@ -107,6 +109,8 @@ class QuestBot {
           );
           success = await this.runSingleQuest();
         } catch (cycleError) {
+          if (await recoverIfDetached(this, cycleError)) continue;
+
           if (this.controller.isNetworkError(cycleError)) {
             this.logger.warn(
               `[Quest] Transient error during cycle. Retrying: ${cycleError.message}`,
@@ -128,8 +132,9 @@ class QuestBot {
           this.consecutiveFailures++; // Increment on real failure only (not a clean stop)
         }
 
-        // Short delay between quests for browser stability
-        await sleep(50);
+        // Human-shaped gap between quests (short pauses, occasional breaks).
+        // Only a completed quest advances the break schedule.
+        await pauseBetweenRuns(this, { counted: success });
       }
     } catch (error) {
       if (error.message === "DETACHED_FRAME") {
@@ -822,13 +827,15 @@ class QuestBot {
     return checkBattleCaptcha(this);
   }
 
-  pause() {
+  pause(reason) {
     this.isPaused = true;
+    this.pauseReason = reason || "Paused";
     this.logger.info("[Quest] Bot paused");
   }
 
   resume() {
     this.isPaused = false;
+    this.pauseReason = null;
     this.logger.info("[Quest] Bot resumed");
   }
 
@@ -883,6 +890,7 @@ class QuestBot {
       completedQuests: this.questsCompleted,
       isRunning: this.isRunning,
       isPaused: this.isPaused,
+      pauseReason: this.pauseReason || null,
       startTime: this.startTime,
       avgBattleTime: this.getAverageBattleTime(),
       avgTurns: avgTurns,

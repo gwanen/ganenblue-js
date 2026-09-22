@@ -57,7 +57,8 @@ program.command('start')
             const bot = new QuestBot(page, {
                 questUrl: questUrl,
                 maxQuests: config.get('bot.max_quests'),
-                battleMode: config.get('bot.battle_mode')
+                battleMode: config.get('bot.battle_mode'),
+                onRecover: () => browserManager.recoverPage()
             });
 
             // Handle graceful shutdown
@@ -116,7 +117,8 @@ program.command('raid')
             // Initialize Bot
             const bot = new RaidBot(page, {
                 maxRaids: config.get('bot.max_raids'),
-                battleMode: config.get('bot.battle_mode')
+                battleMode: config.get('bot.battle_mode'),
+                onRecover: () => browserManager.recoverPage()
             });
 
             // Handle graceful shutdown
@@ -175,7 +177,8 @@ program.command('skip')
             // Initialize Bot
             const bot = new SkipBot(page, {
                 questUrl: config.get('bot.quest_url'),
-                maxRuns: config.get('bot.max_quests')
+                maxRuns: config.get('bot.max_quests'),
+                onRecover: () => browserManager.recoverPage()
             });
 
             // Handle graceful shutdown
@@ -226,7 +229,8 @@ program.command('daily')
             const bot = new DailyBot(page, {
                 quests: options.only || null,
                 repeatUntilFail: options.repeat,
-                loopList: !!options.loop
+                loopList: !!options.loop,
+                onRecover: () => browserManager.recoverPage()
             });
 
             // Handle graceful shutdown

@@ -9,6 +9,50 @@
 
 import config from "../utils/config.js";
 import notifier from "../utils/notifier.js";
+import { SessionPacer } from "../utils/humanizer.js";
+
+/**
+ * Builds the session pacer a bot uses between runs. Reads the `pacing:` block
+ * of default.yaml so every bot inherits the same cadence policy.
+ *
+ * @param {object} bot - the bot instance (needs a logger)
+ * @returns {SessionPacer}
+ */
+export function createPacer(bot) {
+  return new SessionPacer({
+    logger: bot.logger,
+    enabled: config.get("pacing.enabled", true),
+    microEvery: config.get("pacing.micro_break_every_runs", [4, 9]),
+    microBreakMs: config.get("pacing.micro_break_ms", [1500, 7000]),
+    longEvery: config.get("pacing.long_break_every_runs", [35, 70]),
+    longBreakMs: config.get("pacing.long_break_ms", [90000, 420000]),
+    fatigueMax: config.get("pacing.fatigue_max", 1.35),
+    sessionMinutes: config.get("pacing.session_soft_cap_minutes", 0),
+    captchaCooldownMs: config.get("pacing.captcha_cooldown_ms", 600000),
+  });
+}
+
+/**
+ * The pause a bot takes after finishing one run. Replaces the fixed
+ * `sleep(50)` that made every cycle boundary identical.
+ *
+ * @param {object} bot - the bot instance (needs pacer, isRunning)
+ * @param {object} [options]
+ * @param {boolean} [options.counted=true] - False when the loop iterated without
+ *   completing a run (failed join, retry, recovery). Those get the small gap but
+ *   do not advance the break schedule, which is expressed per completed run.
+ * @returns {Promise<void>}
+ */
+export async function pauseBetweenRuns(bot, options = {}) {
+  const { counted = true } = options;
+  if (!bot.pacer) bot.pacer = createPacer(bot);
+  await bot.pacer.betweenRuns({ isRunning: () => bot.isRunning, counted });
+
+  if (bot.pacer.shouldStop && config.get("pacing.stop_at_soft_cap", false)) {
+    bot.logger.warn("[Pacing] Soft session cap reached — stopping");
+    bot.isRunning = false;
+  }
+}
 
 /**
  * Applies the constructor-time performance optimizations (resource blocking and
@@ -25,10 +69,17 @@ import notifier from "../utils/notifier.js";
  * @param {object} params.options - The bot's constructor options.
  */
 export function applyPerformanceOptions({ controller, logger, options = {} }) {
+  // Lets the controller rebind to a fresh page when the frame detaches (screen
+  // lock, renderer crash). Supplied by the caller that owns the BrowserManager.
+  controller.setRecoveryHandler(options.onRecover || null);
+
   const blockResources =
     options.blockResources !== undefined
       ? options.blockResources
       : config.get("stealth.block_resources", false);
+
+  // Remembered so a post-detach rebind can re-apply both toggles on the new page
+  controller.perfPrefs.blockResources = !!blockResources;
 
   if (blockResources) {
     logger.info("[System] Image blocking enabled");
@@ -42,11 +93,32 @@ export function applyPerformanceOptions({ controller, logger, options = {} }) {
       ? options.turboMode
       : config.get("stealth.turbo_css", true);
 
+  controller.perfPrefs.turbo = !!turboMode;
+
   if (turboMode) {
     controller
       .enableTurboCSS()
       .catch((e) => logger.warn("[System] Failed to enable turbo CSS", e));
   }
+}
+
+/**
+ * Handles a detached-frame error mid-cycle: a detached Frame is permanently
+ * dead, so the controller is rebound to a brand new page before the caller
+ * retries. Non-detach errors are left for the caller to handle.
+ *
+ * @param {object} bot - Bot instance exposing `controller` and `logger`.
+ * @param {Error} error - The error thrown by the cycle.
+ * @returns {Promise<boolean>} True if the frame was detached and recovery succeeded.
+ */
+export async function recoverIfDetached(bot, error) {
+  if (!bot.controller.isDetachedError(error)) return false;
+
+  const recovered = await bot.controller.recover();
+  if (!recovered) return false;
+
+  bot.logger.warn("[Recovery] Resuming after frame detach");
+  return true;
 }
 
 /**
@@ -146,10 +218,13 @@ export async function checkBattleCaptcha(bot) {
     const headerText = await bot.controller.getText(selectors.captchaHeader);
     if (headerText.includes("Access Verification")) {
       bot.logger.error("[Safety] CAPTCHA detected. Human intervention required");
+      // The server has already scored this session as suspicious. Resuming at
+      // the old tempo is the quickest way back to the next challenge.
+      bot.pacer?.noteCaptcha();
       notifier
         .notifyCaptcha(bot.profileId || "p1")
         .catch((e) => bot.logger.debug("[Notifier] Failed to notify captcha", e));
-      bot.pause();
+      bot.pause("CAPTCHA");
       return true;
     }
   }
