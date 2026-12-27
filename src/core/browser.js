@@ -201,7 +201,13 @@ class BrowserManager {
             '--disable-features=PasswordImport,PasswordSave,AutofillServerCommunication,Translate,OptimizationGuideModelDownloading,MediaRouter,PasswordManager,PasswordManagerOnboarding,PasswordLeakDetection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,ThrottleDisplayNoneAndVisibilityHiddenFrame',
             '--no-default-browser-check',
             '--disable-infobars',
-            '--disable-notifications',
+            // --disable-notifications is deliberately absent. It does not just
+            // suppress the prompt, it removes the Notification global outright,
+            // so a detector sees `typeof Notification === "undefined"` while
+            // navigator.permissions.query({name:'notifications'}) still answers
+            // "prompt" -- two sources disagreeing about one permission, which no
+            // real Chrome ever does. That mismatch is exactly what
+            // bot.sannysoft.com's "Permissions" row tests, and it failed on it.
             '--disable-save-password-bubble',
             '--mute-audio',
 
