@@ -46,30 +46,38 @@ Ganenblue-JS is a browser automation bot for [Granblue Fantasy](https://granblue
 ganenblue-js/
 ├── src/
 │   ├── bot/              # Bot modules for different automation modes
-│   │   ├── index.js      # Module exports
 │   │   ├── battle-handler.js    # Combat logic & battle state management
+│   │   ├── bot-common.js        # Shared bot setup (perf options, pacing, recovery)
+│   │   ├── auto-quest-bot.js    # Repeat-quest automation
 │   │   ├── quest-bot.js         # Quest farming orchestration
 │   │   ├── raid-bot.js          # Raid backup assist farming
+│   │   ├── daily-bot.js         # Daily quest-skip list
 │   │   └── skip-bot.js          # Skill/spell skipping automation
 │   │
 │   ├── core/             # Core browser automation & game monitoring
-│   │   ├── index.js               # Module exports
-│   │   ├── browser.js             # Puppeteer browser manager
+│   │   ├── browser.js             # Puppeteer browser manager & launch args
+│   │   ├── fingerprint.js         # Identity derivation + launch-time audit
+│   │   ├── human-input.js         # Pointer movement, dwell and overshoot
 │   │   ├── login-handler.js       # Account authentication
 │   │   ├── network-listener.js    # Network event detection & emission
-│   │   └── page-controller.js     # DOM interaction & element control
+│   │   ├── page-controller.js     # DOM interaction, request filtering, turbo CSS
+│   │   └── stealth-eval.js        # Evaluate-path cloaking & isolated realm
 │   │
 │   ├── gui/              # Electron desktop application
 │   │   ├── main.js       # Electron main process entry
 │   │   ├── index.js      # GUI window creation & IPC setup
+│   │   ├── index.html    # GUI markup (per-profile panels)
+│   │   ├── preload.cjs   # Context bridge
 │   │   └── renderer.js   # Frontend UI logic
 │   │
 │   ├── cli/              # Command-line interface
 │   │   ├── index.js      # CLI command definitions (Commander)
-│   │   └── test-stealth.js   # Stealth plugin testing utility
+│   │   └── test-stealth.js   # LEGACY, see note under Stealth Mode
 │   │
 │   └── utils/            # Shared utilities
 │       ├── config.js     # YAML config loading & environment overrides
+│       ├── game-url.js   # Quest/raid URL parsing & validation
+│       ├── humanizer.js  # Session pacing, delay distributions
 │       ├── logger.js     # Winston logging setup & scoped loggers
 │       ├── memory-watchdog.js  # Memory usage monitoring
 │       ├── notifier.js   # Desktop/console notifications
@@ -81,8 +89,9 @@ ganenblue-js/
 │   ├── credentials.yaml  # Account login info (git-ignored)
 │   └── credentials.example.yaml  # Credentials template
 │
-├── scripts/              # Utility scripts
-│   └── audit-logs.js     # Log analysis tool
+├── tests/                # Jest suites (14 files, 186 tests)
+│
+├── scripts/              # Local tooling; git-ignored (.gitignore: `scripts/`)
 │
 ├── package.json          # Project metadata & scripts
 └── .env.example          # Environment variables template
@@ -99,11 +108,18 @@ ganenblue-js/
 - Manages multiple pages/tabs
 
 **PageController (`page-controller.js`)**
-- DOM interaction wrapper around Puppeteer Page
+- DOM interaction wrapper around Puppeteer Page; clicks route through `human-input.js`
 - Methods: click selectors, fill inputs, wait for elements
-- Resource blocking (disable image/CSS loading for speed)
-- Turbo CSS mode for faster page rendering
-- Error handling & retry logic
+- `isTrackerUrl()` — request filtering, matched on **hostname, never the whole URL**.
+  The earlier full-URL `includes("ads.")` matched the game's own `preloads.js`,
+  `uploads.json` and `threads.js`, aborting game scripts on the game's own domain.
+  `GAME_HOSTS` are excluded before any pattern runs
+- `_resolveBlockedAssetTypes()` — resolves `stealth.blocked_asset_types`, with the
+  legacy `block_game_assets` boolean honoured only when the list is absent
+- `enableTurboCSS()` — collapses animation/transition time. The sheet is **adopted**
+  via `CSSStyleSheet`, not appended, so no `<style>` element exists to enumerate,
+  and dedupe keys off rule text rather than a marker attribute
+- Error handling & retry logic, plus frame-detach recovery (`setRecoveryHandler`)
 
 **NetworkListener (`network-listener.js`)**
 - Monitors network responses for game API calls
@@ -134,6 +150,20 @@ ganenblue-js/
   navigator.webdriver, headless UA, `cdc_`/driver globals, `window.gc`, empty plugins,
   zero outer dimensions, SwiftShader renderer, UA↔Client-Hints↔platform mismatches,
   the Notification permission mismatch. Logged once per launch (`stealth.audit_fingerprint`)
+
+**HumanInput (`human-input.js`)**
+- `moveMouse()` — dispatches a bezier path at hardware-plausible rates. A bare
+  `page.mouse.move` loop emits the whole curve inside 1-2ms; real pointers are
+  OS-sampled at 60-120Hz, so points land 8-16ms apart. No curve shape fixes a rate
+  no hardware produces
+- `humanClick()` — mousedown→mouseup dwell of 40-120ms; zero-length presses do not
+  occur in hardware
+- `pointInBox()` — gaussian draw toward element centre, shared by the cached and
+  uncached click paths so one "user" does not have two distinguishable habits
+- Longer moves overshoot and correct back (Fitts' law); always landing dead-on is
+  itself a signature
+- Works on a bare Puppeteer Page so `LoginHandler` can share it with `PageController`
+  without owning a second `NetworkListener`. Tunable under `stealth.input`
 
 **LoginHandler (`login-handler.js`)**
 - Account authentication flow
@@ -167,9 +197,22 @@ ganenblue-js/
 - Loot tracking: red chests, blue chests, gold bricks
 - Honors/points tracking
 
+**AutoQuestBot (`auto-quest-bot.js`)**
+- Repeat-quest automation built on the shared helpers in `bot-common.js`
+
 **SkipBot (`skip-bot.js`)**
 - Automated skill/spell usage during battles
 - Predefined skill sequences per battle
+
+**Shared (`bot-common.js`)**
+- `applyPerformanceOptions()` — wires resource blocking and turbo CSS from either an
+  explicit bot option or the `stealth.*` config fallback, and installs the frame-detach
+  recovery handler. Unifies behaviour that SkipBot and AutoQuestBot previously skipped
+- `pauseBetweenRuns()` — the SessionPacer hook between runs (replaced a fixed `sleep(50)`)
+- `parseRewardChests()` — shared red/blue chest and gold brick parsing
+- `recoverIfDetached()` — rebinds to a fresh page after a frame detach
+- `checkBattleCaptcha()` — CAPTCHA detection; also tells the pacer to tighten cadence
+- `createPacer()`, `computeRate()`, `averageBattleTime()` — session stats helpers
 
 **DailyBot (`daily-bot.js`)**
 - Runs the daily "quest skip" targets (Omega Pro, Angel Halo Pro, Six Dragon Advent Pro, ...)
@@ -237,7 +280,9 @@ ganenblue-js/
 
 ### Utilities (`src/utils/`)
 
-- **random.js** - `sleep()`, `randomDelay()` for natural timing
+- **random.js** - `sleep()`, `randomDelay()`, bezier/gaussian helpers used by human-input
+- **humanizer.js** - Session pacing and delay distributions (see above)
+- **game-url.js** - Quest/raid URL parsing and validation (`isRaidUrl()` and friends)
 - **memory-watchdog.js** - RAM monitoring to prevent memory leaks
 - **config.js** - Configuration management (see above)
 - **logger.js** - Logging setup (see above)
@@ -298,8 +343,9 @@ Main configuration file. Structure:
 browser:
   browser_type: chrome   # locally installed Chrome, not the bundled Chromium
   headless: false
+  width: 1920            # only applied when emulation.mode == 'custom'
+  height: 1080           # otherwise browser.js hardcodes 600x850
   timeout: 30000
-  blockImages: false
 
 bot:
   quest_url: ""
@@ -307,11 +353,30 @@ bot:
   battle_mode: full_auto
   honor_target: 0
 
+stealth:
+  user_agent_mode: real
+  turbo_css: true
+  block_resources: true        # master switch; trackers are filtered
+  blocked_asset_types: [media, font]   # of the game's OWN assets; [] for trackers only
+  cloak_evaluate: true
+  isolated_evaluate: true
+  input:                       # pointer realism, see human-input.js
+    move_interval_ms: [7, 17]
+    click_dwell_ms: [45, 115]
+    overshoot_chance: 0.25
+
+pacing:
+  enabled: true
+  micro_break_every_runs: [4, 9]
+  long_break_every_runs: [35, 70]
+
 raid:
   max_raids: 0
-  target_user: null
-  auto_refresh: true
-  refresh_interval: 30000
+  refresh_interval_ms: [2500, 9000]   # resampled, never clamped
+  refresh_linger_chance: 0.08
+
+timeouts:
+  loop_interval: 100     # battle loop; one CDP evaluate per iteration
 
 daily:
   repeat_until_fail: true
@@ -320,6 +385,10 @@ daily:
   quests:
     - { id: omega_pro, name: Omega Pro, url: "https://...", enabled: true }
 ```
+
+Note `browser.width` / `browser.height` above: they are read only under
+`emulation.mode: custom`. With the default mode the window is 600x850 whatever the
+config says.
 
 ### `config/selectors.yaml`
 
@@ -384,8 +453,31 @@ Bot can run multiple profiles simultaneously:
 ### Memory Management
 
 - `MemoryWatchdog` monitors RAM usage
-- Garbage collection hints on high memory
 - Listener leak detection in NetworkListener (warns if count > 20 per event)
+- Manual `global.gc()` inside the battle loop is **time-keyed, not iteration-keyed**
+  (at most once a minute), and a periodic hard reload defers the next one since it has
+  just dropped the page context. It was previously `iterationCount % 100`, which at a
+  10ms loop meant a full heap scan every second — not the ~10s its comment claimed
+
+### Runtime Cost
+
+The battle loop is the bot's hot path, and every iteration costs one CDP
+`page.evaluate` for the batched DOM snapshot. That snapshot reads layout, so the
+interval sets how often the renderer is forced to lay out.
+
+- `timeouts.loop_interval` is **100ms**. At the old 10ms it forced roughly 100 layouts
+  a second to service what is only a *backup* signal: turn, result and wipe all arrive
+  first over the NetworkListener. Every in-loop throttle is keyed to wall-clock gaps of
+  1s or more, so the interval does not interact with them
+- `stealth.turbo_css` (default true) collapses animation and transition time; the game
+  animates sprites continuously, even idle
+- Known, unmeasured levers not taken: `save_profile` defaults false, so each launch gets
+  a fresh temp profile that is purged on close and re-downloads the whole game; the
+  Electron GUI costs main + renderer processes that CLI mode does not; headless and
+  `blocked_asset_types: [image, ...]` both trade detection signal for memory
+
+No RSS or CPU figures are recorded here because none have been measured — the above are
+structural statements about call counts, not benchmarks.
 
 ### Stealth Mode
 
@@ -403,6 +495,15 @@ Layered, in order of how detectors actually weight the signals:
    the plugin covered everything
 4. **Behaviour** — `SessionPacer` breaks up the machine-perfect cadence that fingerprint
    work cannot hide (see Session Pacing above)
+5. **Pointer** — `human-input.js` dispatches moves and clicks at rates a hand and an OS
+   could actually produce (see its entry under Core Browser Automation)
+6. **Our own markers** — the bot must not announce itself through things it injects.
+   Turbo CSS used to tag its sheet `data-ganenblue-turbo`, which any page script found
+   with one `querySelector`; it is now an adopted `CSSStyleSheet` with no DOM element.
+   `--disable-notifications` used to be passed, which does not suppress the prompt but
+   deletes the `Notification` global, leaving it undefined while
+   `navigator.permissions.query` still answered `prompt` — no real Chrome disagrees with
+   itself about one permission. The flag is gone
 
 **Evaluate-path hardening** (`src/core/stealth-eval.js`, on by default):
 - `cloak_evaluate` — puppeteer stamps `//# sourceURL=pptr:evaluate;<local script path>` on
@@ -415,10 +516,30 @@ Layered, in order of how detectors actually weight the signals:
   are shared; only JS globals are not. Safe here because all 33 evaluate sites touch only
   DOM and `window.location`. Falls back to the main world if the realm is unavailable
 
-Verified against `bot-detector.rebrowser.net` with this project's own launch config:
-`sourceUrlLeak` and `mainWorldExecution` were both red before these fixes and are clean
-after; `runtimeEnableLeak`, `navigatorWebdriver`, `pwInitScripts` and `viewport` were
-already green.
+**Verification.** `scripts/verify-stealth.js` drives the detectors through the bot's
+*real* launch path — `BrowserManager`, local Chrome, derived identity, stealth-eval — and
+also checks the markers the bot injects itself. `scripts/` is git-ignored, so the script
+is local-only; recreate it rather than trusting `src/cli/test-stealth.js`, which launches
+a bare puppeteer with the default evasion set (including the two `default.yaml` disables)
+and therefore measures a browser this bot never presents.
+
+Last run:
+
+| Detector | Result |
+|---|---|
+| `bot.sannysoft.com` | 31 pass, 0 fail |
+| `browserscan.net/bot-detection` | Normal, nothing flagged |
+| `creepjs.org/checker#trust` | trust 93, 100% coverage, 0 failed |
+| `pixelscan.net/bot-check` | **BOT DETECTED** — see below |
+| `bot-detector.rebrowser.net` | `sourceUrlLeak`, `mainWorldExecution` clean after the evaluate fixes; `runtimeEnableLeak`, `navigatorWebdriver`, `pwInitScripts`, `viewport` already green |
+
+**Open: pixelscan `isDevtoolOpen`.** Its Webdriver (37 params), User Agent (5) and
+CDP-proper groups all read Clear; this one sub-check is the only failure. Ruled out by
+probe: console-inspection getter, toString-on-inspect, and `debugger` timing all negative.
+Remaining suspect is window geometry — the bot runs 601x851 with a 150px outer/inner
+height delta, and `browser.width`/`height` in config are **never applied**, because
+`browser.js` only reads them when `emulation.mode === 'custom'` and otherwise hardcodes
+600x850.
 
 Not a gap on this version: the **Runtime.Enable CDP leak** widely written up in 2024-25
 blog posts. Puppeteer 24.37 no longer triggers it (detector reports green), and the classic
@@ -426,9 +547,11 @@ blog posts. Puppeteer 24.37 no longer triggers it (detector reports green), and 
 `rebrowser-patches` does **not** apply to puppeteer-core 24.37 (it targets <= 24.8), and
 downgrading to use it would ship an even older Chromium.
 
-Requests: `stealth.block_resources` is the master switch and now defaults to **true**, so
-trackers really are blocked by default — it previously defaulted to false, which meant no
-interception was installed at all and nothing was filtered, this paragraph notwithstanding.
+Requests: `stealth.block_resources` is the master switch and defaults to **true**, so
+trackers really are blocked — it previously defaulted to false, which meant no
+interception was installed at all and nothing was filtered. Tracker matching is on the
+**hostname**; see `isTrackerUrl()` under PageController for why full-URL matching was a
+bug rather than a style preference.
 
 Which of the game's **own** resource types go with them is `stealth.blocked_asset_types`,
 a list drawn from `image`, `media`, `font`, and it ships as `[media, font]`. A client that
@@ -466,18 +589,42 @@ only when the list is absent — an explicit `[]` wins.
 ### Common Issues
 
 - **Selector mismatches** - Game UI changes break CSS selectors → Update `selectors.yaml`
-- **Bot detection** - Stealth plugin failure → Check Puppeteer version, disable headless testing
+- **Bot detection** - Re-run the verification script (see Stealth Mode) rather than
+  guessing; `src/cli/test-stealth.js` does not exercise the real launch path
+- **Game assets failing to load** - Check the request filter first. Tracker matching is
+  host-scoped for a reason; a path-substring match once aborted the game's own
+  `preloads.js`
+- **Clicks landing on the wrong element** - Turbo CSS used to set `pointer-events: none`
+  on `.prt-character` / `.prt-navi-` / `.prt-battle-field`, which real dispatched
+  pointer events pass straight through. Those rules are gone; if they return, this is why
+- **`Notification is not defined` in an evaluate** - `stealth.isolated_evaluate` routes
+  `page.evaluate` through the isolated realm, which shares the DOM but not window
+  globals. Probe window globals from the main world
 - **Memory leaks** - Long bot runs → Check NetworkListener listener counts, enable memory-watchdog
 - **Network timeouts** - Slow connection → Increase timeout in `config/default.yaml`
+- **`npx jest` fails with an import error** - Use `npm test`; the ESM flag lives there
 
 ## Testing
 
 ```bash
-npm test            # Run all Jest tests
-npm test -- --watch # Watch mode for TDD
+npm test                               # Run all Jest tests (14 suites, 186 tests)
+npm test -- tests/stealth.test.js      # One suite
+npm test -- --watch                    # Watch mode for TDD
 ```
 
-Tests located in `__tests__/` directories parallel to source files.
+Tests live in `tests/`, not in `__tests__/` directories beside the source. Jest runs
+under `node --experimental-vm-modules` (see the `test` script) because the project is
+ESM — invoking `npx jest` directly fails with "Cannot use import statement outside a
+module".
+
+Suites worth knowing:
+- `tracker-matching.test.js` — pins that the game's own `preloads.js` / `uploads.json` /
+  `threads.js` are never treated as trackers
+- `blocked-asset-types.test.js` — the asset-type resolver, including the legacy alias and
+  the explicit-empty-list case
+- `human-input.test.js` — pointer rates, dwell, overshoot
+- `raid-refresh-throttle.test.js` — pins the commonest refresh gap under 1%, guarding the
+  resample-don't-clamp behaviour described under Session Pacing
 
 ## Deployment
 
