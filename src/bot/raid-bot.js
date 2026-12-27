@@ -20,7 +20,7 @@ class RaidBot {
     constructor(page, options = {}) {
         this.profileId = options.profileId || config.get("profile_id") || "p1";
         this.logger = createScopedLogger(this.profileId);
-        this.controller = new PageController(page, this.logger);
+        this.controller = new PageController(page, this.logger, this.profileId);
         this.raidBackupUrl = "https://game.granbluefantasy.jp/#quest/assist";
         this.maxRaids = options.maxRaids || 0;
         this.battleMode = options.battleMode || "full_auto";

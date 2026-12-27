@@ -157,7 +157,7 @@ class BrowserManager {
     async launch() {
         const browserType = this.config.browser_type || 'chromium';
         const emulation = this.config.emulation || {};
-        const saveProfile = this.config.save_profile || false;
+        const saveProfile = this.config.save_profile ?? true;
 
         let windowWidth = 600;
         let windowHeight = 850;

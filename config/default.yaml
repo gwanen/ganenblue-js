@@ -72,6 +72,13 @@ browser:
   # personal Chrome profile, its cookies and its sessions are never touched.
   browser_type: 'chrome'
   headless: false
+
+  # Keep the bot's own isolated profile directory between launches instead of
+  # building a fresh temp one each time. A fresh profile starts with an empty
+  # HTTP cache, so every launch re-downloads, re-parses and re-decodes the whole
+  # game. This is the bot's own directory, never the personal Chrome profile.
+  # Set false to go back to a throwaway profile that is purged on close.
+  save_profile: true
   width: 1920
   height: 1080
   timeout: 30000

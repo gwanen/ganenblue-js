@@ -271,7 +271,13 @@ ipcMain.handle(
         ...config.get("browser"),
         browser_type: browserType,
         disable_sandbox: !!deviceSettings.disable_sandbox,
-        save_profile: !!deviceSettings.save_profile,
+        // `!!deviceSettings.save_profile` turned an absent setting into an
+        // explicit false, which overrode the config default. Only coerce when
+        // the GUI actually has a value for it.
+        save_profile:
+          deviceSettings.save_profile === undefined
+            ? config.get("browser.save_profile", true)
+            : !!deviceSettings.save_profile,
         emulation: {
           ...deviceSettings,
           mode: "custom", // Force custom mode for browser manager

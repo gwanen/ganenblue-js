@@ -3,6 +3,7 @@ import { moveMouse, humanClick, pointInBox } from "./human-input.js";
 import logger from "../utils/logger.js";
 import config from "../utils/config.js";
 import NetworkListener from "./network-listener.js";
+import memoryWatchdog from "../utils/memory-watchdog.js";
 
 /**
  * Orchestrates page interactions, navigation, and resource management.
@@ -63,9 +64,10 @@ class PageController {
    * @param {import('puppeteer').Page} page - The Puppeteer page instance.
    * @param {import('winston').Logger} [scopedLogger] - Optional scoped logger instance.
    */
-  constructor(page, scopedLogger = null) {
+  constructor(page, scopedLogger = null, profileId = "default") {
     this.page = page;
     this.logger = scopedLogger || logger;
+    this.profileId = profileId;
     this.network = new NetworkListener(page, this.logger);
     this.network.owner = this; // back-ref so listener-driven reloads can clear the click cache
     this.network.start();
@@ -83,6 +85,10 @@ class PageController {
 
     // Disable background throttling via CDP immediately to prevent performance drops when tab is inactive
     this.disableBackgroundThrottling().catch(() => { });
+
+    // Let the watchdog see this renderer. Without it, it can only report the
+    // Node/Electron process, which is not where a browser bot's memory goes.
+    memoryWatchdog.registerRenderer(this.profileId, () => this.getRendererMemory());
   }
 
   // --- Resource Management ---
@@ -238,16 +244,57 @@ class PageController {
   }
 
   /**
-   * Manually triggers Garbage Collection if available (requires --expose-gc).
+   * Forces a garbage collection in the *renderer*, via CDP.
+   *
+   * The previous version called `global.gc()`, which was wrong twice over. It
+   * is gated on `--expose-gc`, which no npm script passes, so it was a no-op in
+   * every real run; and even with the flag it collects Node's heap, while the
+   * heap that actually grows over a long session is the page's. CDP reaches the
+   * renderer without putting `window.gc` in the page, which is a fingerprint
+   * (see `auditFingerprint` in fingerprint.js) -- that is why the renderer
+   * `--js-flags=--expose-gc` is deliberately absent from the launch args.
    */
-  triggerGC() {
-    if (global.gc) {
-      try {
-        global.gc();
-        this.logger.debug("[Memory] Manual GC triggered");
-      } catch (e) {
-        this.logger.debug("[Memory] Manual GC failed");
-      }
+  async triggerGC() {
+    try {
+      const client = await this.getCDPClient();
+      await client.send("HeapProfiler.collectGarbage");
+      this.logger.debug("[Memory] Renderer GC triggered");
+    } catch (e) {
+      this._cdpClient = null;
+      this.logger.debug(`[Memory] Renderer GC failed: ${e.message}`);
+    }
+  }
+
+  /**
+   * Reads the renderer's memory counters over CDP.
+   *
+   * `process.memoryUsage()` only ever sees the Node/Electron side. For a
+   * browser bot that is the small half: the page's JS heap and its retained
+   * DOM are where a long session actually grows, and they live in another
+   * process entirely.
+   *
+   * @returns {Promise<{jsHeapUsed: number, jsHeapTotal: number, documents: number,
+   *   nodes: number, listeners: number}|null>} Byte/count metrics, or null if
+   *   the renderer is unreachable.
+   */
+  async getRendererMemory() {
+    try {
+      const client = await this.getCDPClient();
+      await client.send("Performance.enable").catch(() => {});
+      const { metrics } = await client.send("Performance.getMetrics");
+      const read = (name) => metrics.find((m) => m.name === name)?.value ?? 0;
+
+      return {
+        jsHeapUsed: read("JSHeapUsedSize"),
+        jsHeapTotal: read("JSHeapTotalSize"),
+        documents: read("Documents"),
+        nodes: read("Nodes"),
+        listeners: read("JSEventListeners"),
+      };
+    } catch (e) {
+      this._cdpClient = null;
+      this.logger.debug(`[Memory] Renderer metrics unavailable: ${e.message}`);
+      return null;
     }
   }
 
@@ -739,7 +786,13 @@ class PageController {
     this.logger.info("[Core] Action: Hard Reload (Full page reset)");
     this.clearClickCache();
     await this.page.reload({ waitUntil: "networkidle2", timeout: 60000 });
-    await this.clearBrowserCache();
+    // The HTTP cache is deliberately NOT cleared here. The reload has already
+    // dropped the page context, which is what frees the retained memory; wiping
+    // the cache on top of that frees almost nothing and forces the whole SPA to
+    // be re-downloaded, re-parsed and re-decoded on the next navigation. This
+    // path runs on every inactivity watchdog and frame recovery, so the cost
+    // recurred constantly. Periodic cache clearing still happens on the
+    // run-count schedule in quest-bot/raid-bot (`bot.cache_clear_interval`).
     await this.waitForFrameStable(1000);
   }
 
@@ -843,6 +896,7 @@ class PageController {
    * Cleanup controller resources.
    */
   async stop() {
+    memoryWatchdog.unregisterRenderer(this.profileId);
     if (this.network) {
       this.network.stop();
       this.network.clearAllListeners();

@@ -57,7 +57,7 @@ class DailyBot {
   constructor(page, options = {}) {
     this.profileId = options.profileId || config.get("profile_id") || "p1";
     this.logger = createScopedLogger(this.profileId);
-    this.controller = new PageController(page, this.logger);
+    this.controller = new PageController(page, this.logger, this.profileId);
     this.onBattleEnd = options.onBattleEnd || null;
 
     this.quests = resolveDailyQuests(
