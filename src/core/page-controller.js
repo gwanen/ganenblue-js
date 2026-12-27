@@ -8,6 +8,56 @@ import NetworkListener from "./network-listener.js";
  * Orchestrates page interactions, navigation, and resource management.
  * Provides stealth-oriented clicking, SPA navigation, and performance optimizations.
  */
+
+/** Hosts the game itself serves from. Nothing here is ever blocked. */
+const GAME_HOSTS = ["granbluefantasy.jp", "mbga.jp"];
+
+/** Third-party hosts that exist only to track. Matched on hostname. */
+const TRACKER_HOSTS = [
+  "google-analytics.com",
+  "googleanalytics.com",
+  "googletagmanager.com",
+  "g-acp.com",
+  "doubleclick.net",
+  "googlesyndication.com",
+  "googleadservices.com",
+  "scorecardresearch.com",
+];
+
+/**
+ * Decides whether a URL is a third-party tracker.
+ *
+ * Matching is on the hostname, never the whole URL. The previous version
+ * tested `url.includes("ads.")` against the full string, which matches the
+ * game's own `preloads.js`, `uploads.json` and `threads.js` -- aborting the
+ * game's own scripts, on the game's own domain. Game hosts are therefore
+ * excluded up front, and the ad patterns only apply to the host.
+ *
+ * @param {string} url - Already lowercased request URL.
+ * @returns {boolean} True when the request is a third-party tracker.
+ */
+export function isTrackerUrl(url) {
+  let host;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return false; // data:, blob:, about: -- not trackers, leave them alone
+  }
+
+  // The game's own origins are never tracker traffic, whatever the path says.
+  if (GAME_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return false;
+
+  if (TRACKER_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return true;
+
+  // Generic third-party ad/analytics hosts, e.g. ads.example.com.
+  return (
+    host.startsWith("ads.") ||
+    host.startsWith("adservice.") ||
+    host.startsWith("analytics.") ||
+    host.includes("doubleclick")
+  );
+}
+
 class PageController {
   /**
    * @param {import('puppeteer').Page} page - The Puppeteer page instance.
@@ -53,17 +103,7 @@ class PageController {
       const url = req.url().toLowerCase();
       const resourceType = req.resourceType();
 
-      const isTracker =
-        url.includes("google-analytics.com") ||
-        url.includes("googleanalytics.com") ||
-        url.includes("g-acp.com") ||
-        url.includes("doubleclick.net") ||
-        url.includes("googlesyndication.com") ||
-        url.includes("pagead") ||
-        url.includes("analytics") ||
-        url.includes("adservice") ||
-        url.includes("ads.") ||
-        url.includes("/ads/");
+      const isTracker = isTrackerUrl(url);
 
       // Blocking the game's own sprites/audio is visible to the game server,
       // not just to the network: a client that fetches the battle JSON but
@@ -219,10 +259,22 @@ class PageController {
     try {
       if (this.turboEnabled) return;
 
-      // Guard against accumulating duplicate style tags across stop/start cycles on the same page
-      const alreadyInjected = await this.page.evaluate(
-        () => !!document.querySelector('style[data-ganenblue-turbo]')
-      ).catch(() => false);
+      // Dedupe without a marker attribute. `data-ganenblue-turbo` was a branded
+      // string any page script could find with one querySelector -- a plainer
+      // giveaway than the pptr:evaluate sourceURL that stealth-eval.js exists
+      // to suppress. The sheet is adopted rather than appended, so there is no
+      // <style> element in the DOM to enumerate at all.
+      const alreadyInjected = await this.page.evaluate(() => {
+        const marks = (rules) =>
+          [...rules].some((r) => r.cssText && r.cssText.includes('animation-duration: 1ms'));
+        for (const sheet of document.adoptedStyleSheets || []) {
+          try { if (marks(sheet.cssRules)) return true; } catch { /* cross-origin */ }
+        }
+        for (const style of document.querySelectorAll('style')) {
+          if (style.textContent && style.textContent.includes('animation-duration: 1ms')) return true;
+        }
+        return false;
+      }).catch(() => false);
 
       this.turboEnabled = true;
       if (alreadyInjected) {
@@ -231,34 +283,41 @@ class PageController {
       }
 
       await this.page.evaluate(() => {
-        const style = document.createElement('style');
-        style.setAttribute('data-ganenblue-turbo', '');
-        style.textContent = `
+        // Rules kept: collapsing animation and transition time, which is where
+        // the compositor cost actually is.
+        //
+        // Rules dropped on purpose:
+        //   canvas { visibility: hidden }  -- the game renders battle content
+        //     to canvas, and a hidden canvas is both visible to getComputedStyle
+        //     and a plausible way to break rendering-dependent checks.
+        //   pointer-events: none on .prt-character / .prt-navi- / .prt-battle-field
+        //     -- real dispatched clicks at real coordinates now pass through
+        //     those elements to whatever sits beneath, which is a correctness
+        //     bug as much as a tell.
+        const css = `
           *, *::before, *::after {
-            animation-duration: 0.001ms !important;
+            animation-duration: 1ms !important;
             animation-iteration-count: 1 !important;
-            transition-duration: 0.001ms !important;
+            transition-duration: 1ms !important;
             animation-delay: 0ms !important;
             transition-delay: 0ms !important;
           }
-          * { will-change: auto !important; }
           .prt-loading-container, #loading-mask { background: #000 !important; }
           [class*="effect-"], [class*="particle-"] { display: none !important; }
-          .prt-battle-field, .prt-bg, [class*="background-"] {
-            pointer-events: none !important;
-            will-change: auto !important;
-          }
-          .prt-character, [class*="chara-"] {
-            animation-play-state: paused !important;
-            pointer-events: none !important;
-          }
-          canvas { visibility: hidden !important; pointer-events: none !important; }
           [class*="btn-ability"]::before, [class*="btn-ability"]::after { display: none !important; }
-          [class*="txt-message-"] { animation-play-state: paused !important; }
-          [class*="prt-navi-"] { pointer-events: none !important; }
           [class*="result-animation"], [class*="result-bg"], [class*="result-image"] { display: none !important; }
         `;
-        document.head.appendChild(style);
+        try {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(css);
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        } catch {
+          // Constructable stylesheets unavailable: fall back to a plain <style>
+          // with no identifying attribute.
+          const style = document.createElement('style');
+          style.textContent = css;
+          document.head.appendChild(style);
+        }
       });
       this.logger.info("[Core] State: Turbo CSS active (Animations suppressed)");
     } catch (e) {
