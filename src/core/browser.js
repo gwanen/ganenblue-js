@@ -15,8 +15,43 @@ import LoginHandler from './login-handler.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Apply puppeteer-extra stealth plugin for bot detection evasion
-puppeteer.use(StealthPlugin());
+/**
+ * The stealth plugin was written to disguise *headless Chromium with no GPU*.
+ * Several of its evasions therefore replace real values with fixed fake ones,
+ * and on a real headful Chrome those fakes are the lie that gets caught:
+ *
+ *  - webgl.vendor hardcodes "Intel Inc." / "Intel Iris OpenGL Engine", which is
+ *    an Apple MacBook Pro GPU (the plugin's own docs say so). Reported from a
+ *    Win32 navigator.platform with a D3D11 driver, it is a flat contradiction,
+ *    and it is a constant every vendor fingerprints directly.
+ *  - navigator.hardwareConcurrency pins 4 cores regardless of the machine.
+ *
+ * fingerprint.com identified this build as `puppeteer_stealth` /
+ * `berstend/puppeteer-extra` on exactly these signals. Evasions that hide
+ * automation (navigator.webdriver and friends) are kept; the ones that fake
+ * hardware we genuinely have are dropped.
+ */
+const DEFAULT_DISABLED_EVASIONS = [
+    'webgl.vendor',
+    'navigator.hardwareConcurrency',
+];
+
+function buildStealthPlugin() {
+    const plugin = StealthPlugin();
+    const disabled = appConfig.get('stealth.disabled_evasions', DEFAULT_DISABLED_EVASIONS);
+
+    if (Array.isArray(disabled)) {
+        for (const name of disabled) {
+            // The plugin stores evasion names unprefixed in enabledEvasions.
+            plugin.enabledEvasions.delete(name);
+        }
+    }
+    return plugin;
+}
+
+if (appConfig.get('stealth.stealth_plugin', true)) {
+    puppeteer.use(buildStealthPlugin());
+}
 
 /**
  * Manages browser lifecycle, profile persistence, and stealth configuration.
@@ -356,7 +391,7 @@ class BrowserManager {
      */
     async runFingerprintAudit(page) {
         try {
-            const report = await auditFingerprint(page);
+            const report = await auditFingerprint(page, { cores: os.cpus().length });
             const high = report.leaks.filter((l) => l.severity === 'high');
             for (const line of formatAudit(report)) {
                 if (high.length) this.logger.warn(line);

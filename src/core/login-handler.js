@@ -1,4 +1,5 @@
 import { sleep, getRandomInRange } from '../utils/random.js';
+import { clickSelector as humanClickSelector } from './human-input.js';
 import logger from '../utils/logger.js';
 import config from '../utils/config.js';
 
@@ -14,6 +15,10 @@ class LoginHandler {
         this.page = page;
         this.logger = scopedLogger || logger;
         this.selectors = config.selectors.login;
+        // Pointer position carried across the whole login flow. LoginHandler
+        // deliberately has no PageController (that would start a second
+        // NetworkListener on the same page), so it drives human-input directly.
+        this.mouse = { x: 0, y: 0 };
     }
 
     /**
@@ -66,7 +71,7 @@ class LoginHandler {
             });
 
             await sleep(1000);
-            await this.page.click(this.selectors.loginButton);
+            await humanClickSelector(this.page, this.mouse, this.selectors.loginButton);
             this.logger.info('[Auth] Action: Login interface engaged');
 
             // Allow time for SPA redirect to platform selector
@@ -90,7 +95,7 @@ class LoginHandler {
             });
 
             await sleep(1000);
-            await this.page.click(this.selectors.mobageOption);
+            await humanClickSelector(this.page, this.mouse, this.selectors.mobageOption);
             this.logger.info('[Auth] Platform state: Mobage selected');
 
             await this.page.waitForSelector(this.selectors.okButton, {
@@ -123,7 +128,7 @@ class LoginHandler {
                 timeout: 20000
             }).then(() => ({ type: 'sametab', page: this.page })).catch(() => null);
 
-            await this.page.click(this.selectors.okButton);
+            await humanClickSelector(this.page, this.mouse, this.selectors.okButton);
             this.logger.info('[Auth] Action: Redirect to platform interface');
 
             const timeoutPromise = new Promise(resolve => setTimeout(() => resolve(null), 10000));
@@ -295,10 +300,8 @@ class LoginHandler {
                 this.logger.warn('[Login] Submit button still disabled after 30s — clicking anyway');
             }
 
-            const loginButton = await this.page.$(this.selectors.submitButton);
-            if (loginButton) {
-                await loginButton.click();
-                await loginButton.dispose();
+            const clicked = await humanClickSelector(this.page, this.mouse, this.selectors.submitButton, { timeout: 5000 });
+            if (clicked) {
                 this.logger.info('[Login] Clicked login button');
 
                 // Wait for platform to process (account for potential reCAPTCHA/delays)
@@ -325,8 +328,9 @@ class LoginHandler {
             });
 
             if (closeButton) {
+                await closeButton.dispose().catch(() => {});
                 await sleep(2000);
-                await closeButton.click();
+                await humanClickSelector(this.page, this.mouse, this.selectors.closeButton, { timeout: 5000 });
                 this.logger.info('[Login] Clicked close button');
                 await sleep(3000);
             }

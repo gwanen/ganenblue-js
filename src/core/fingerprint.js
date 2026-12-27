@@ -131,9 +131,11 @@ export async function applyLocale(page, opts = {}) {
  * Runs entirely in the page so it sees exactly what a detector would.
  *
  * @param {import('puppeteer').Page} page
+ * @param {object} [expected] - Host-side truth to compare the page against.
+ * @param {number} [expected.cores] - os.cpus().length on this machine.
  * @returns {Promise<{raw: object, leaks: Array<{id:string, severity:'high'|'medium'|'low', detail:string}>}>}
  */
-export async function auditFingerprint(page) {
+export async function auditFingerprint(page, expected = {}) {
     const raw = await page.evaluate(async () => {
         const out = {};
 
@@ -222,10 +224,20 @@ export async function auditFingerprint(page) {
     }
 
     const renderer = String(raw.webgl?.renderer || '');
+    const glVendor = String(raw.webgl?.vendor || '');
     if (/swiftshader|llvmpipe|software/i.test(renderer)) {
         add('webgl-software', 'high', `software renderer "${renderer}" — identical hash across all headless hosts`);
     }
     if (!renderer) add('webgl-missing', 'medium', 'WebGL renderer unavailable');
+
+    // puppeteer-extra-plugin-stealth's webgl.vendor evasion hardcodes an Apple
+    // GPU. Vendors match the constant directly, and it contradicts a Windows
+    // platform besides. This audit previously reported "no leaks" on a build
+    // that fingerprint.com identified as puppeteer_stealth from this exact pair.
+    if (/^Intel Iris OpenGL Engine$/i.test(renderer.trim()) && /^Intel Inc\.$/i.test(glVendor.trim())) {
+        add('webgl-stealth-constant', 'high',
+            'WebGL reports the puppeteer-extra-stealth default pair ("Intel Inc." / "Intel Iris OpenGL Engine") — a known automation signature; disable the webgl.vendor evasion');
+    }
 
     // UA string vs Client Hints vs navigator.platform must agree.
     const uaSaysWindows = /Windows NT/.test(raw.userAgent);
@@ -252,6 +264,18 @@ export async function auditFingerprint(page) {
         (uaSaysMac && !/Mac/.test(raw.platform)) ||
         (uaSaysLinux && !/Linux/.test(raw.platform))) {
         add('platform-mismatch', 'high', `navigator.platform "${raw.platform}" contradicts the UA string`);
+    }
+
+    // A Windows Chrome renders through ANGLE/D3D11; an "OpenGL Engine" renderer
+    // is macOS phrasing and cannot coexist with a Win32 platform.
+    if (uaSaysWindows && renderer && /OpenGL Engine|Apple|Metal/i.test(renderer)) {
+        add('webgl-platform-mismatch', 'high',
+            `WebGL renderer "${renderer}" is macOS phrasing on a Windows browser`);
+    }
+
+    if (expected.cores && raw.hardwareConcurrency && raw.hardwareConcurrency !== expected.cores) {
+        add('hardware-concurrency-mismatch', 'medium',
+            `navigator.hardwareConcurrency reports ${raw.hardwareConcurrency} but this machine has ${expected.cores} cores — a spoofed constant, not a real value`);
     }
 
     if (/Firefox/.test(raw.userAgent) && raw.hasChromeObject) {

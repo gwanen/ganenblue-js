@@ -393,9 +393,9 @@ function setupProfileListeners(pid) {
         const blockResourcesEl = document.getElementById(`block-resources-${pid}`);
         if (blockResourcesEl) {
             const blockResources = blockResourcesEl.checked;
-            log(pid, blockResources ? 'Images blocked — pages load faster' : 'Images loading normally', blockResources ? 'success' : 'info');
+            log(pid, blockResources ? 'Request filtering on — trackers blocked' : 'Request filtering off — nothing blocked', blockResources ? 'success' : 'info');
         } else {
-            log(pid, 'Could not read the Block Images setting — images will load', 'warn');
+            log(pid, 'Could not read the Block Trackers setting — filtering stays off', 'warn');
         }
 
         const settings = {
