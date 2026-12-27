@@ -1510,21 +1510,32 @@ class BattleHandler {
     return null;
   }
 
+  /**
+   * Dismisses the salute/cheer popup.
+   *
+   * The page is only asked *whether* a dismissable button is on screen; the
+   * press itself goes through the real pointer. An in-page `btn.click()` emits
+   * a single untrusted MouseEvent (`isTrusted: false`) with no pointerdown,
+   * mousedown, mouseup or preceding movement — the clearest automation signal
+   * this bot was still producing.
+   */
   async dismissSalutePopup() {
-    return await this.controller.page
-      .evaluate(() => {
-        const popup = document.querySelector(
-          ".pop-salute.pop-show, .pop-cheer.pop-show",
-        );
-        if (popup && popup.offsetWidth > 0) {
-          const btn = popup.querySelector(".btn-usual-ok, .btn-usual-cancel");
-          if (btn) {
-            btn.click();
-            return true;
-          }
-        }
-        return false;
-      })
+    const buttonSelector =
+      ".pop-salute.pop-show .btn-usual-ok, .pop-salute.pop-show .btn-usual-cancel, " +
+      ".pop-cheer.pop-show .btn-usual-ok, .pop-cheer.pop-show .btn-usual-cancel";
+
+    const visible = await this.controller.page
+      .evaluate((sel) => {
+        const btn = document.querySelector(sel);
+        return !!(btn && btn.offsetWidth > 0 && btn.offsetHeight > 0);
+      }, buttonSelector)
+      .catch(() => false);
+
+    if (!visible) return false;
+
+    return await this.controller
+      .clickSafe(buttonSelector, { fast: true, waitAfter: false, maxRetries: 1, silent: true })
+      .then(() => true)
       .catch(() => false);
   }
 

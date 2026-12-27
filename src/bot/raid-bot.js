@@ -484,10 +484,14 @@ class RaidBot {
 
       if (this.targetUser) {
         // Switch to the event/guild tab if the button is present and active
-        const switchBtn = await this.controller.page.$(".btn-switch-list.event.active");
-        if (switchBtn) {
+        const switchSelector = ".btn-switch-list.event.active";
+        if (await this.controller.elementExists(switchSelector, 300, true)) {
           this.logger.debug("[Raid] Switching to event tab for target scan...");
-          await switchBtn.click();
+          // clickSafe instead of ElementHandle.click: the handle press is
+          // trusted but teleports the cursor onto the button with no travel.
+          await this.controller
+            .clickSafe(switchSelector, { fast: true, waitAfter: false, maxRetries: 1, silent: true })
+            .catch(() => {});
           await sleep(300);
         }
 

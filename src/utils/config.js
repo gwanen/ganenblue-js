@@ -67,6 +67,9 @@ class Config {
      * Retrieves a configuration value using a dot-notation key.
      * @param {string} key - The dot-notation key (e.g., "browser.headless").
      * @param {*} [defaultValue=null] - Value to return if the key is missing.
+     *   A YAML key written with no value parses as null and is treated as
+     *   missing, so `max_raids:` falls back to the caller's default instead of
+     *   handing it a null.
      * @returns {*} The configuration value.
      */
     get(key, defaultValue = null) {
@@ -77,7 +80,7 @@ class Config {
             value = value?.[k];
         }
 
-        return value !== undefined ? value : defaultValue;
+        return value ?? defaultValue;
     }
 
     /**

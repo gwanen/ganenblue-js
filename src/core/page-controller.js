@@ -1,9 +1,5 @@
-import {
-  sleep,
-  randomDelay,
-  getNormalRandom,
-  generateBezierCurve,
-} from "../utils/random.js";
+import { sleep, randomDelay } from "../utils/random.js";
+import { moveMouse, humanClick, pointInBox } from "./human-input.js";
 import logger from "../utils/logger.js";
 import config from "../utils/config.js";
 import NetworkListener from "./network-listener.js";
@@ -267,14 +263,12 @@ class PageController {
       await sleep(stabilityDelay);
     }
 
-    // Offset coordinates with jitter (±2px)
-    const x = box.x + box.width / 2 + (Math.random() * 4 - 2);
-    const y = box.y + box.height / 2 + (Math.random() * 4 - 2);
+    // Same gaussian draw clickSafe uses. A flat ±2px jitter here would give the
+    // cached path a visibly different click distribution from the uncached one,
+    // which splits a single "user" into two distinguishable habits.
+    const { x, y } = pointInBox(box);
 
-    // Fast mouse movement for efficiency
-    await this.moveMouseHumanLike(x, y, true);
-
-    await this.page.mouse.click(x, y);
+    await humanClick(this.page, this.lastMousePos, x, y, { fast: true });
     this.logger.debug(`[Debug] Cached Click: ${selector} (${stabilityDelay}ms delay)`);
   }
 
@@ -329,24 +323,12 @@ class PageController {
 
         if (!box) throw new Error(`Bounding box not found for: ${selector}`);
 
-        // Distribution logic to keep clicks concentrated near center (Gaussian)
-        const centerX = box.x + box.width / 2;
-        const centerY = box.y + box.height / 2;
+        // Gaussian draw near centre, clamped inside a 5% margin.
+        const { x: randomX, y: randomY } = pointInBox(box);
 
-        const sigmaX = box.width / 6;
-        const sigmaY = box.height / 6;
-
-        let randomX = getNormalRandom(centerX, sigmaX);
-        let randomY = getNormalRandom(centerY, sigmaY);
-
-        // Clamp with 5% safety margin
-        const marginX = box.width * 0.05;
-        const marginY = box.height * 0.05;
-        randomX = Math.max(box.x + marginX, Math.min(box.x + box.width - marginX, randomX));
-        randomY = Math.max(box.y + marginY, Math.min(box.y + box.height - marginY, randomY));
-
-        await this.moveMouseHumanLike(randomX, randomY, fast);
-        await this.page.mouse.click(randomX, randomY);
+        // Paced travel plus a held press — see human-input.js for why both
+        // matter more than the curve shape.
+        await humanClick(this.page, this.lastMousePos, randomX, randomY, { fast });
 
         this.logger.debug(`[Debug] Stealth Click: ${selector} at (${Math.round(randomX)}, ${Math.round(randomY)})`);
 
@@ -363,31 +345,18 @@ class PageController {
   }
 
   /**
-   * Moves the mouse cursor along a natural Bezier curve to the target.
+   * Moves the mouse cursor to a target along a paced, human-rate path.
+   *
+   * Delegates to human-input.js, which owns the event spacing and overshoot
+   * behaviour. Kept as a method because bots and tests call it directly.
+   *
    * @param {number} targetX - Target X coordinate.
    * @param {number} targetY - Target Y coordinate.
-   * @param {boolean} [fast=false] - If true, reduces coordinate resolution for speed.
+   * @param {boolean} [fast=false] - Hot path: fewer points, tighter spacing.
    */
   async moveMouseHumanLike(targetX, targetY, fast = false) {
     try {
-      const start = this.lastMousePos;
-      const end = { x: targetX, y: targetY };
-
-      const distance = Math.sqrt(Math.pow(end.x - start.x, 2) + Math.pow(end.y - start.y, 2));
-      if (distance < 5) {
-        await this.page.mouse.move(end.x, end.y);
-        this.lastMousePos = end;
-        return;
-      }
-
-      const points = generateBezierCurve(start, end);
-      const activePoints = fast ? [points[0], points[Math.floor(points.length / 2)], points[points.length - 1]].filter(p => !!p) : points;
-
-      for (const point of activePoints) {
-        await this.page.mouse.move(point.x, point.y).catch(() => { });
-      }
-
-      this.lastMousePos = end;
+      await moveMouse(this.page, this.lastMousePos, targetX, targetY, { fast });
     } catch (e) {
       this.logger.debug(`[Debug] Human mouse move failed (swallowing): ${e.message}`);
     }
@@ -626,7 +595,8 @@ class PageController {
     if (clickSelector) {
       this.logger.info(`[Core] Navigation (Click): ${clickSelector}`);
       try {
-        await this.page.click(clickSelector);
+        // Real pointer, not page.click's teleport-and-press.
+        await this.clickSafe(clickSelector, { fast: true, waitAfter: false, maxRetries: 1 });
       } catch (e) {
         this.logger.debug(`[Core] Page click refresh failed. Falling back to hash.`);
       }
@@ -689,7 +659,7 @@ class PageController {
 
     if (await this.elementExists(reloadBtn, 500, true)) {
       try {
-        await this.page.click(reloadBtn);
+        await this.clickSafe(reloadBtn, { fast: true, waitAfter: false, maxRetries: 1 });
         await sleep(150);
         await this.waitForSPAUpdate(options.fast ? 500 : 5000);
         return;

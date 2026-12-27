@@ -131,6 +131,28 @@ stealth:
   isolated_evaluate: true
   eval_source_url: ''        # '' shows as <anonymous>, like ordinary inline script
 
+  # Pointer realism. The fingerprint work above decides what a page sees when
+  # it inspects the browser; this decides what it sees when it watches the
+  # cursor. Rates matter more than curve shape: a bezier dispatched as 40
+  # mousemove events inside 2ms is not a path any input device can produce.
+  input:
+    # Gap between dispatched mousemove events. Real pointers are sampled at
+    # 60-120Hz, so 8-16ms. Delays ease: wider at both ends of a move, tighter
+    # through the middle, which is how a hand accelerates and settles.
+    move_interval_ms: [7, 17]
+    # Hot paths that race a network response. Thinned curve and tighter
+    # spacing, but never zero — an instantaneous jump is the thing avoided.
+    fast_move_interval_ms: [1, 5]
+
+    # mousedown -> mouseup hold. Zero-length presses do not occur in hardware.
+    click_dwell_ms: [45, 115]
+    fast_click_dwell_ms: [18, 45]
+
+    # Longer moves sometimes carry past the target and correct back (Fitts'
+    # law). Landing dead-on every single time is its own signature.
+    overshoot_chance: 0.25
+    overshoot_px: [5, 20]
+
   block_resources: false     # Enable request interception (trackers always blocked)
   block_game_assets: false   # Also drop the game's own images/media/fonts.
                              # Faster, but the game server sees a client that

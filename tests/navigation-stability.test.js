@@ -80,9 +80,16 @@ describe("PageController Navigation & Stability", () => {
     controller.elementExists = jest.fn().mockResolvedValue(true);
     controller.waitForSPAUpdate = jest.fn().mockResolvedValue(true);
     controller.waitForFrameStable = jest.fn().mockResolvedValue(true);
+    controller.clickSafe = jest.fn().mockResolvedValue(true);
 
     await controller.reloadSoft();
-    expect(mockPage.click).toHaveBeenCalledWith(".btn-treasure-footer-reload");
+    // Goes through clickSafe (real pointer: travel + held press), never
+    // page.click, which teleports the cursor and presses for 0ms.
+    expect(controller.clickSafe).toHaveBeenCalledWith(
+      ".btn-treasure-footer-reload",
+      expect.any(Object),
+    );
+    expect(mockPage.click).not.toHaveBeenCalled();
   });
 
   test("reloadSoft() falls back to page.reload if button missing", async () => {
@@ -110,8 +117,12 @@ describe("PageController Navigation & Stability", () => {
 
   test("gotoSPA() with clickSelector triggers a click", async () => {
     controller.waitForSPAUpdate = jest.fn().mockResolvedValue(true);
+    controller.waitForFrameStable = jest.fn().mockResolvedValue(true);
+    controller.clickSafe = jest.fn().mockResolvedValue(true);
+
     await controller.gotoSPA("http://test.com#quest", { clickSelector: ".nav-btn" });
-    
-    expect(mockPage.click).toHaveBeenCalledWith(".nav-btn");
+
+    expect(controller.clickSafe).toHaveBeenCalledWith(".nav-btn", expect.any(Object));
+    expect(mockPage.click).not.toHaveBeenCalled();
   });
 });
