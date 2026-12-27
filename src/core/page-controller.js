@@ -47,7 +47,7 @@ class PageController {
 
     await this.page.setRequestInterception(true);
 
-    const blockGameAssets = config.get("stealth.block_game_assets", false);
+    const blockedAssetTypes = this._resolveBlockedAssetTypes();
 
     this.requestHandler = (req) => {
       const url = req.url().toLowerCase();
@@ -68,12 +68,12 @@ class PageController {
       // Blocking the game's own sprites/audio is visible to the game server,
       // not just to the network: a client that fetches the battle JSON but
       // never the assets that go with it has no plausible human explanation.
-      // Third-party trackers are always safe to drop; game assets only go when
-      // the operator explicitly asks for the speed.
-      const isGameAsset =
-        ["image", "media", "font"].includes(resourceType) && !isTracker;
+      // Third-party trackers are always safe to drop; game assets only go for
+      // the types the operator explicitly listed.
+      const isBlockedGameAsset =
+        blockedAssetTypes.includes(resourceType) && !isTracker;
 
-      if (isTracker || (isGameAsset && blockGameAssets)) {
+      if (isTracker || isBlockedGameAsset) {
         req.abort();
       } else {
         req.continue();
@@ -82,10 +82,45 @@ class PageController {
 
     this.page.on("request", this.requestHandler);
     this.logger.info(
-      blockGameAssets
-        ? "[Core] State: Resource blocking active (trackers + game assets)"
-        : "[Core] State: Resource blocking active (trackers only — set stealth.block_game_assets for images/media)"
+      blockedAssetTypes.length
+        ? `[Core] State: Resource blocking active (trackers + ${blockedAssetTypes.join(", ")})`
+        : "[Core] State: Resource blocking active (trackers only — set stealth.blocked_asset_types for images/media/fonts)"
     );
+  }
+
+  /**
+   * Resolves which of the game's own resource types to drop.
+   *
+   * `stealth.blocked_asset_types` is the current setting; the older boolean
+   * `stealth.block_game_assets` still works as an all-three alias, but only
+   * when the list is absent, so an explicit empty list is not overridden.
+   *
+   * @returns {string[]} Subset of image/media/font, possibly empty.
+   * @private
+   */
+  _resolveBlockedAssetTypes() {
+    const VALID = ["image", "media", "font"];
+    const configured = config.get("stealth.blocked_asset_types", undefined);
+
+    if (configured === undefined || configured === null) {
+      return config.get("stealth.block_game_assets", false) ? [...VALID] : [];
+    }
+
+    if (!Array.isArray(configured)) {
+      this.logger.warn(
+        "[Core] stealth.blocked_asset_types is not a list — blocking trackers only"
+      );
+      return [];
+    }
+
+    const normalized = configured.map((t) => String(t).trim().toLowerCase());
+    const unknown = normalized.filter((t) => !VALID.includes(t));
+    if (unknown.length) {
+      this.logger.warn(
+        `[Core] Ignoring unknown stealth.blocked_asset_types entries: ${unknown.join(", ")}`
+      );
+    }
+    return normalized.filter((t) => VALID.includes(t));
   }
 
   /**

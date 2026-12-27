@@ -426,9 +426,17 @@ blog posts. Puppeteer 24.37 no longer triggers it (detector reports green), and 
 `rebrowser-patches` does **not** apply to puppeteer-core 24.37 (it targets <= 24.8), and
 downgrading to use it would ship an even older Chromium.
 
-Requests: trackers are always blocked; the game's own images/media/fonts are only blocked
-when `stealth.block_game_assets` is set — a client that fetches battle JSON but never the
-sprites is visible to the game server, not just to the network.
+Requests: `stealth.block_resources` is the master switch and now defaults to **true**, so
+trackers really are blocked by default — it previously defaulted to false, which meant no
+interception was installed at all and nothing was filtered, this paragraph notwithstanding.
+
+Which of the game's **own** resource types go with them is `stealth.blocked_asset_types`,
+a list drawn from `image`, `media`, `font`, and it ships as `[media, font]`. A client that
+fetches battle JSON but never the sprites is visible to the game server, not just to the
+network, so this is a deliberate trade rather than a free win: `media` is pure waste once
+`--mute-audio` is set, `font` is near-free on a sprite-based UI, and `image` is the one
+that would actually be conspicuous — hence its absence. Set `[]` for trackers only. The old boolean `block_game_assets` still works as an all-three alias, but
+only when the list is absent — an explicit `[]` wins.
 
 ## Development Notes
 

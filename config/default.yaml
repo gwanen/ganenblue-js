@@ -153,10 +153,38 @@ stealth:
     overshoot_chance: 0.25
     overshoot_px: [5, 20]
 
-  block_resources: false     # Enable request interception (trackers always blocked)
-  block_game_assets: false   # Also drop the game's own images/media/fonts.
-                             # Faster, but the game server sees a client that
-                             # fetches battle JSON and never the sprites.
+  # Injects a page-local stylesheet that collapses animations and transitions.
+  # The game animates sprites continuously, even idle, and every frame is
+  # compositor work this bot never looks at. Page-local style only, so it is
+  # not visible to the server.
+  turbo_css: true
+
+  # Master switch for request interception. Off, nothing is filtered at all --
+  # including the third-party trackers, which this used to claim were always
+  # blocked. Dropping analytics and ad domains is what any adblocked browser
+  # does, so it costs nothing in plausibility and saves the requests.
+  block_resources: true
+
+  # Which of the game's OWN resource types to drop, on top of the trackers.
+  # This is server-visible, not just network-visible: a client that fetches the
+  # battle JSON but never the assets that go with it has no plausible human
+  # explanation, so the entries here are a deliberate speed/exposure trade.
+  #
+  # Valid entries: image, media, font.
+  #   []                   -- the safe setting: trackers only, nothing of the
+  #                           game's own is touched.
+  #   [media, font]        -- current. Audio is already discarded by
+  #                           --mute-audio, so fetching it is pure waste, and
+  #                           the UI is almost entirely sprites rather than web
+  #                           fonts. Still server-visible, but a far weaker
+  #                           signal than missing images.
+  #   [image, media, font] -- fastest and lightest, most visible. Equivalent to
+  #                           the legacy block_game_assets: true.
+  blocked_asset_types: [media, font]
+
+  # Legacy alias: true is equivalent to blocked_asset_types [image, media, font].
+  # Only consulted when blocked_asset_types is absent.
+  block_game_assets: false
 
 # Session cadence. Fingerprints get you past the first request; cadence is what
 # gets scored over hours. Ranges are [min, max] and are sampled per occurrence.
@@ -214,7 +242,12 @@ timeouts:
   battle_max: 1800000  # 30 minutes
   semi_auto_watchdog: 5000       # Timeout waiting for attack button to appear (ms)
   semi_auto_attack_confirm: 3000  # Timeout waiting for attack network confirmation (ms)
-  loop_interval: 10       # Battle loop polling interval in ms
+  # Battle loop polling interval in ms. Each iteration costs one CDP
+  # page.evaluate (the batched DOM snapshot), and that snapshot reads layout,
+  # so a 10ms loop forces ~100 reflows/sec in the renderer for a backup signal:
+  # turn/result/wipe all arrive first over the network listener. 100ms adds at
+  # most 90ms of reaction time, which is noise next to the pacing delays.
+  loop_interval: 100
 
   # Full-auto inactivity watchdog thresholds (ms). The watchdog hard-reloads and
   # re-engages FA when no battle action is seen within the active threshold, which

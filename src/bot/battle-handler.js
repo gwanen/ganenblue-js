@@ -28,7 +28,7 @@ class BattleHandler {
         this.preBattleAutoAttack = options.preBattleAutoAttack || "off";
         this.loopInterval = options.loopInterval !== undefined
             ? options.loopInterval
-            : config.get('timeouts.loop_interval', 10);
+            : config.get('timeouts.loop_interval', 100);
         this.logger = options.logger || logger;
         this.faActive = false;
         this.isResultConfirmed = false;
@@ -672,7 +672,8 @@ class BattleHandler {
     let lastEndStateCheckTime = 0; // Throttle battle-end DOM checks to 1000ms
     let lastCheckTurn = 0; // Used for Turn-Change Priority Refresh
     let lastSkipCheckTime = 0; // Throttle non-raid menu checks
-    let iterationCount = 0; // Memory: track loop iterations for GC
+    let lastGcTime = Date.now(); // Memory: last manual GC
+    const gcInterval = 60 * 1000; // Memory: minimum gap between manual GCs
     let lastHardReloadTime = Date.now(); // Memory: track last hard reload
     const hardReloadInterval = 30 * 60 * 1000; // 30 minutes in ms
 
@@ -1235,12 +1236,15 @@ class BattleHandler {
           }
         }
 
-        // Memory Management: Periodic GC every 100 iterations (~10s)
-        // This prevents heap bloat from accumulated battle objects and closures
-        if (iterationCount % 100 === 0) {
+        // Memory Management: periodic GC to stop heap bloat from accumulated
+        // battle objects and closures. Keyed to the clock, not to the iteration
+        // count: an iteration-based gap silently rescales whenever
+        // timeouts.loop_interval changes, and a full heap scan every second
+        // costs more than the garbage it collects.
+        if (Date.now() - lastGcTime > gcInterval) {
           this.controller.triggerGC();
+          lastGcTime = Date.now();
         }
-        iterationCount++;
 
         // Memory Management: Hard reload every 30 minutes to clear page context
         // This clears accumulated DOM nodes, JS heap, and cached responses from GBF SPA
@@ -1251,8 +1255,8 @@ class BattleHandler {
           await this.controller.reloadHard();
           await sleep(500);
           lastHardReloadTime = Date.now();
-          // Reset iteration counter to avoid immediate GC after reload
-          iterationCount = 0;
+          // The reload already dropped the page context, so defer the next GC
+          lastGcTime = Date.now();
         }
         await sleep(this.loopInterval);
       }
