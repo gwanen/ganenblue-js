@@ -1236,13 +1236,13 @@ class BattleHandler {
           }
         }
 
-        // Memory Management: periodic GC to stop heap bloat from accumulated
-        // battle objects and closures. Keyed to the clock, not to the iteration
-        // count: an iteration-based gap silently rescales whenever
-        // timeouts.loop_interval changes, and a full heap scan every second
-        // costs more than the garbage it collects.
+        // Memory Management: periodic GC of the *renderer* heap, where the
+        // SPA's detached DOM and battle objects pile up over a long session.
+        // Keyed to the clock, not to the iteration count: an iteration-based
+        // gap silently rescales whenever timeouts.loop_interval changes, and a
+        // full heap scan every second costs more than the garbage it collects.
         if (Date.now() - lastGcTime > gcInterval) {
-          this.controller.triggerGC();
+          await this.controller.triggerGC();
           lastGcTime = Date.now();
         }
 

@@ -11,58 +11,86 @@ daily:
   # the OK (se-quest-start) button, which fires /rest/quest/questskip/skip.
   # HTTP 200 + raid_id = one skip consumed; HTTP 500 = quest exhausted for today.
   repeat_until_fail: true      # keep skipping the same quest until it fails, then move on
-  max_attempts_per_quest: 20   # safety cap when repeat_until_fail is enabled
+  max_attempts_per_quest: 20   # last-resort cap when an entry has no max_attempts
+  # Read each quest's real daily skip budget before running. Opening the Pro
+  # Quest List (#quest/extra -> .btn-pro-list) fires /rest/quest/skip_quest_list,
+  # whose `limited_count` is the skips LEFT today and `max_limited_count` the cap
+  # in force right now. That cap is not a constant: a skip campaign raises it
+  # (commonly 1/day -> 3/day), so it is read live rather than hardcoded. Quests
+  # already spent are dropped from the run, which saves a navigation, a click and
+  # a rejected-skip popup each. Set false to run the list blind and let HTTP 500
+  # report exhaustion instead.
+  check_limits: true
+  # Fallback per-quest cap used only when check_limits is off or the read fails.
+  # These are the ordinary non-campaign values (1/day); during a campaign the
+  # live reading supplies the higher number.
   loop_list: false             # re-run the whole list after finishing one pass
   skip_timeout: 10000          # ms to wait for the questskip response after clicking OK
   reward_timeout: 5000         # ms to wait for the skip_raid result rewards
   quests:
     - id: hard
-      name: Hard
+      name: Hard+ Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/305261/28'
+      max_attempts: 1
       enabled: true
     - id: omega_pro
       name: Omega Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/305441/28/0/18'
+      max_attempts: 1
       enabled: true
     - id: primal_legends
-      name: Primal Legends
+      name: Primal Legends Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/305471/28/0/47'
+      max_attempts: 1
       enabled: true
     - id: primarch_test_pro
-      name: Primarch Test Pro
+      name: Primarch Tests Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/305651/28/0/5311'
+      max_attempts: 1
       enabled: true
     - id: omega_impossible_pro
-      name: Omega Impossible Pro
+      name: Omega (Impossible) Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/305461/28/0/32'
+      max_attempts: 1
+      enabled: true
+    - id: ennead_pro
+      name: Ennead Pro
+      url: 'https://game.granbluefantasy.jp/#quest/supporter/305831/28/0/41'
+      max_attempts: 1
       enabled: true
     - id: six_dragon_advent_pro
-      name: Six Dragon Advent Pro
+      name: Six-Dragon Advent Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/104111/28'
+      max_attempts: 1
       enabled: true
     - id: showdown_pro
       name: Showdown Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/103951/28'
+      max_attempts: 1
       enabled: true
     - id: clash_pro
       name: Clash Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/103991/28'
+      max_attempts: 1
       enabled: true
     - id: angel_halo_pro
       name: Angel Halo Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/305301/28'
+      max_attempts: 1
       enabled: true
     - id: primal_trial_pro
-      name: Primal Trial Pro
+      name: Primarch Trials Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/104081/28'
+      max_attempts: 1
       enabled: true
     - id: eternal_trial_pro
-      name: Eternal Trial Pro
+      name: Island Materials Quest Pro
       url: 'https://game.granbluefantasy.jp/#quest/supporter/104191/28'
+      max_attempts: 1
       enabled: true
 
 browser:
-  # chromium | chrome | edge | brave | firefox
+  # chromium | chrome | edge | brave | firefox | servo
   #
   # 'chrome' uses the locally installed, auto-updating Google Chrome instead of
   # the Chromium puppeteer ships with. That bundled build lags real stable by
@@ -71,7 +99,21 @@ browser:
   # The bot still launches with its own isolated profile directory, so the
   # personal Chrome profile, its cookies and its sessions are never touched.
   browser_type: 'chrome'
+
+  # 'servo' is experimental and currently non-functional: servoshell exposes
+  # WebDriver, not CDP, so puppeteer.launch() cannot attach to it and the
+  # launch times out. The selection, path resolution and logging are wired up
+  # so the rest only needs a WebDriver transport. Path order: this key,
+  # $SERVO_PATH, then ~/servo/target/{release,debug}/servoshell.exe.
+  servo_path: ''
   headless: false
+
+  # Keep the bot's own isolated profile directory between launches instead of
+  # building a fresh temp one each time. A fresh profile starts with an empty
+  # HTTP cache, so every launch re-downloads, re-parses and re-decodes the whole
+  # game. This is the bot's own directory, never the personal Chrome profile.
+  # Set false to go back to a throwaway profile that is purged on close.
+  save_profile: true
   width: 1920
   height: 1080
   timeout: 30000

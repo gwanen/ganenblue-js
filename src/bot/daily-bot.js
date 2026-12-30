@@ -24,6 +24,19 @@ const ERROR_POPUP_BODY = ".common-pop-error.pop-show .txt-popup-body, .pop-usual
 // polling so a leftover popup from the previous cycle cannot win the race.
 const POPUP_POLL_DELAY = 1000;
 
+// Pro Quest List popup, reachable from #quest/extra via `.btn-pro-list`. It
+// carries one banner per skippable quest, and the game marks the ones already
+// spent today, so reading it once up front is cheaper (and quieter) than
+// learning the same thing from a rejected skip per quest.
+const PRO_LIST_URL = "https://game.granbluefantasy.jp/#quest/extra";
+const PRO_LIST_BUTTON = ".btn-pro-list";
+const PRO_LIST_POPUP = ".pop-pro-quest-list.pop-show";
+const PRO_LIST_CLOSE = ".pop-pro-quest-list.pop-show .btn-usual-close";
+// All three tabs (normal/high/extra) are rendered at once; only one
+// `.prt-stage-quest` is `active`, so every banner is readable without clicking
+// through the tabs.
+const PRO_LIST_BANNER = ".prt-quest-banner[data-quest-id]";
+
 /**
  * Filters the configured daily quest list down to the ones that should run.
  *
@@ -42,6 +55,139 @@ export function resolveDailyQuests(all, selected = null) {
 }
 
 /**
+ * Classifies the Pro Quest List banners scraped from the popup.
+ *
+ * A spent quest renders `.onm-banner-mask` ("You have reached the daily
+ * limit.") and its start button carries `disable has-error`. A quest that is
+ * not unlocked yet (Regalia Pro, name "???") is `disable` with no mask and no
+ * `has-error`, which is a different thing and must not be reported as spent.
+ *
+ * A live banner also carries the budget on its start button
+ * (`data-limited_count` = skips LEFT today, `data-max-limited-count` = the cap
+ * in force, campaign value included), so this path yields the same numbers as
+ * the XHR and is not merely an exhausted/not-exhausted flag. A spent or locked
+ * banner renders a bare `.btn-set-quest` with no counters, hence `remaining`
+ * being undefined there rather than 0.
+ *
+ * @param {Array<{questId: string, name: string, maskText: string, disabled: boolean, hasError: boolean, remaining?: number|null, max?: number|null}>} rows
+ * @returns {Map<string, {name: string, exhausted: boolean, locked: boolean, remaining?: number, max?: number}>} Keyed by quest id.
+ */
+export function classifyProQuestRows(rows) {
+  const out = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !row.questId) continue;
+    const mask = (row.maskText || "").replace(/\s+/g, " ").trim();
+    // Number(null) is 0, which would read as "spent"; absent means absent.
+    const remaining = row.remaining === null || row.remaining === undefined || row.remaining === ""
+      ? NaN
+      : Number(row.remaining);
+    const max = row.max === null || row.max === undefined || row.max === ""
+      ? NaN
+      : Number(row.max);
+    const hasBudget = Number.isFinite(remaining);
+    const exhausted =
+      /daily limit/i.test(mask) ||
+      (!!row.hasError && mask.length > 0) ||
+      (hasBudget && remaining <= 0);
+    const entry = {
+      name: row.name || String(row.questId),
+      exhausted,
+      locked: !exhausted && !!row.disabled && !row.hasError,
+    };
+    if (hasBudget) entry.remaining = remaining;
+    if (Number.isFinite(max)) entry.max = max;
+    out.set(String(row.questId), entry);
+  }
+  return out;
+}
+
+/**
+ * Classifies the /rest/quest/skip_quest_list payload (via `quest:skip_list`).
+ *
+ * `remaining` is the authoritative attempt budget: it already accounts for a
+ * running skip campaign, which raises the cap (`max_limited_count`) above the
+ * ordinary once-a-day default.
+ *
+ * @param {Array<{questId: string, name: string, remaining: number, max: number, canSkip: boolean, isOpen: boolean}>} quests
+ * @returns {Map<string, {name: string, exhausted: boolean, locked: boolean, remaining: number, max: number}>}
+ */
+export function classifySkipQuestList(quests) {
+  const out = new Map();
+  for (const q of Array.isArray(quests) ? quests : []) {
+    if (!q || !q.questId) continue;
+    const remaining = Number.isFinite(q.remaining) ? q.remaining : 0;
+    out.set(String(q.questId), {
+      name: q.name || String(q.questId),
+      remaining,
+      max: Number.isFinite(q.max) ? q.max : 0,
+      exhausted: remaining <= 0 && q.isOpen !== false,
+      locked: q.isOpen === false || q.canSkip === false,
+    });
+  }
+  return out;
+}
+
+/**
+ * Drops quests the Pro Quest List reports as spent or locked.
+ *
+ * Quests missing from the list are kept: an unknown state is not a reason to
+ * skip work, and the HTTP 500 path still catches them.
+ *
+ * @param {Array<object>} quests - Entries from `daily.quests`.
+ * @param {Map<string, {exhausted: boolean, locked: boolean}>} states - From classifyProQuestRows.
+ * @returns {{runnable: Array<object>, skipped: Array<{quest: object, reason: string}>}}
+ */
+export function applyProQuestStates(quests, states) {
+  const runnable = [];
+  const skipped = [];
+  for (const quest of Array.isArray(quests) ? quests : []) {
+    const id = questIdFromUrl(quest && quest.url);
+    const state = id && states ? states.get(id) : null;
+    if (state && (state.exhausted || state.remaining === 0)) {
+      skipped.push({ quest, reason: "daily limit reached" });
+    } else if (state && state.locked) {
+      skipped.push({ quest, reason: "not unlocked" });
+    } else {
+      runnable.push(quest);
+    }
+  }
+  return { runnable, skipped };
+}
+
+/**
+ * Pulls the game's quest id out of a supporter URL.
+ * `#quest/supporter/305441/28/0/18` -> "305441".
+ *
+ * @param {string} url - A `daily.quests` entry URL.
+ * @returns {string|null} The quest id, or null when the URL has none.
+ */
+export function questIdFromUrl(url) {
+  const m = /supporter\/(\d+)/.exec(String(url || ""));
+  return m ? m[1] : null;
+}
+
+/**
+ * Per-quest skip cap, most trustworthy source first.
+ *
+ * The cap is not a constant: a skip campaign raises the game's
+ * `max_limited_count` (commonly 1 -> 3), so the live `limited_count` read from
+ * /rest/quest/skip_quest_list wins when the preflight check got one. Config's
+ * `max_attempts` is the off-campaign default, used when the check is disabled
+ * or failed, and the global cap is the last resort.
+ *
+ * @param {object} quest - A `daily.quests` entry.
+ * @param {number} fallback - `daily.max_attempts_per_quest`.
+ * @param {number|null} [live] - Skips left today, per the game.
+ * @returns {number} Attempts allowed for this quest.
+ */
+export function questAttemptCap(quest, fallback, live = null) {
+  const fromGame = Number(live);
+  if (Number.isFinite(fromGame) && fromGame > 0) return Math.floor(fromGame);
+  const n = Number(quest && quest.max_attempts);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+/**
  * Farms the daily "quest skip" targets (Omega Pro, Angel Halo Pro, ...).
  *
  * These quests never enter battle: opening the supporter screen and clicking the
@@ -57,7 +203,7 @@ class DailyBot {
   constructor(page, options = {}) {
     this.profileId = options.profileId || config.get("profile_id") || "p1";
     this.logger = createScopedLogger(this.profileId);
-    this.controller = new PageController(page, this.logger);
+    this.controller = new PageController(page, this.logger, this.profileId);
     this.onBattleEnd = options.onBattleEnd || null;
 
     this.quests = resolveDailyQuests(
@@ -74,6 +220,10 @@ class DailyBot {
       options.loopList !== undefined
         ? options.loopList
         : config.get("daily.loop_list", false);
+    this.checkLimits =
+      options.checkLimits !== undefined
+        ? options.checkLimits
+        : config.get("daily.check_limits", true);
     this.skipTimeout = config.get("daily.skip_timeout", 10000);
     this.rewardTimeout = config.get("daily.reward_timeout", 5000);
 
@@ -87,6 +237,9 @@ class DailyBot {
     this.currentQuest = null;
     this.lastSkipTime = 0;
     this.results = new Map(); // quest id -> { name, completed, failed, reason }
+    // game quest id -> skips left today, from /rest/quest/skip_quest_list.
+    // Empty until the preflight check runs (and stays empty when it is off).
+    this.skipsLeft = new Map();
 
     // Loot counters (shared parser mutates these)
     this.redChests = 0;
@@ -133,6 +286,18 @@ class DailyBot {
       `[Bot] Daily session started (${this.quests.length} quests, repeat_until_fail: ${this.repeatUntilFail})`,
     );
 
+    if (this.checkLimits) {
+      await this.applyDailyLimits().catch((e) =>
+        this.logger.warn(`[Daily] Limit check failed, running the full list: ${e.message}`),
+      );
+      if (this.quests.length === 0) {
+        this.logger.info("[Daily] Every quest is already spent for today");
+        this.logSummary();
+        this.stop();
+        return;
+      }
+    }
+
     try {
       do {
         for (const quest of this.quests) {
@@ -175,6 +340,125 @@ class DailyBot {
   }
 
   /**
+   * Reads the Pro Quest List once and drops the quests already spent today.
+   *
+   * Each quest the game has capped would otherwise cost a navigation, a click
+   * and a rejected-skip popup to discover, so one popup read replaces up to
+   * twelve of those. A failure here is not fatal: the full list runs and the
+   * HTTP 500 path reports the same thing, only later.
+   */
+  async applyDailyLimits() {
+    const states = await this.fetchProQuestStates();
+    if (!states || states.size === 0) {
+      this.logger.warn(
+        "[Daily] Pro Quest List gave no usable state — per-quest caps fall back to config",
+      );
+      return;
+    }
+
+    for (const [questId, state] of states) {
+      if (Number.isFinite(state.remaining)) this.skipsLeft.set(questId, state.remaining);
+    }
+
+    const { runnable, skipped } = applyProQuestStates(this.quests, states);
+    for (const { quest, reason } of skipped) {
+      const name = quest.name || quest.id;
+      this.results.set(quest.id, { name, completed: 0, failed: 0, reason });
+      this.logger.info(`[Daily] ${name} — skipping: ${reason}`);
+    }
+
+    this.quests = runnable;
+    const caps = runnable
+      .map((q) => {
+        const left = this.skipsLeft.get(questIdFromUrl(q.url));
+        return left === undefined ? null : `${q.name || q.id} x${left}`;
+      })
+      .filter(Boolean)
+      .join(", ");
+    this.logger.info(
+      `[Daily] Limit check: ${runnable.length} to run, ${skipped.length} skipped${caps ? ` (${caps})` : ""}`,
+    );
+  }
+
+  /**
+   * Opens the Pro Quest List popup and reads each quest's state.
+   *
+   * Opening it fires /rest/quest/skip_quest_list, which carries the live cap
+   * and how many skips are left per quest — the only campaign-aware source, so
+   * it wins. The popup's own markup is the fallback: it says which quests are
+   * spent ("You have reached the daily limit.") but not how many remain.
+   *
+   * @returns {Promise<Map<string, {name: string, exhausted: boolean, locked: boolean, remaining?: number, max?: number}>|null>}
+   */
+  async fetchProQuestStates() {
+    await this.dismissErrorPopup(300);
+    await this.controller.gotoSPA(PRO_LIST_URL);
+    this.controller.clearClickCache();
+
+    // Not `visible: true`: the button is an empty div sized by a background
+    // image, so a visibility probe can fail on an element that is there and
+    // clickable. Attached is the condition that matters.
+    if (!(await this.controller.elementExists(PRO_LIST_BUTTON, 8000))) {
+      this.logger.warn(
+        "[Daily] Pro list button not found — running without the live skip budget",
+      );
+      return null;
+    }
+
+    // Arm the waiter before the click: the list XHR fires as the popup opens.
+    const listSignal = this.waitForEvent("quest:skip_list", this.skipTimeout);
+
+    await this.controller.clickSafe(PRO_LIST_BUTTON, {
+      timeout: 2000,
+      maxRetries: 1,
+      silent: true,
+    });
+
+    const popupOpen = await this.controller.elementExists(PRO_LIST_POPUP, 5000, true);
+    const listed = await listSignal;
+
+    let states = null;
+    if (listed && Array.isArray(listed.quests) && listed.quests.length > 0) {
+      states = classifySkipQuestList(listed.quests);
+    } else if (popupOpen) {
+      const rows = await this.controller.page.evaluate((sel) => {
+        const num = (el, attr) => {
+          const raw = el && el.getAttribute(attr);
+          if (raw === null || raw === undefined || raw === "") return null;
+          const n = Number(raw);
+          return Number.isFinite(n) ? n : null;
+        };
+        return Array.from(document.querySelectorAll(sel)).map((el) => {
+          const btn = el.querySelector(".btn-set-quest");
+          const mask = el.querySelector(".onm-banner-mask");
+          return {
+            questId: el.getAttribute("data-quest-id") || "",
+            name: el.getAttribute("data-chapter-name") || "",
+            maskText: mask ? mask.textContent || "" : "",
+            disabled: !!btn && btn.classList.contains("disable"),
+            hasError: !!btn && btn.classList.contains("has-error"),
+            // Present only on a runnable banner; the game puts the live budget
+            // here, campaign cap included.
+            remaining: num(btn, "data-limited_count"),
+            max: num(btn, "data-max-limited-count"),
+          };
+        });
+      }, PRO_LIST_BANNER);
+      states = classifyProQuestRows(rows);
+      this.logger.info("[Daily] Skip list XHR missed — using the popup markup");
+    }
+
+    if (popupOpen) {
+      await this.controller
+        .clickSafe(PRO_LIST_CLOSE, { timeout: 2000, maxRetries: 1, silent: true })
+        .catch(() => { });
+      this.controller.clearClickCache();
+    }
+
+    return states;
+  }
+
+  /**
    * Skips a single quest repeatedly until it fails or the cap is reached.
    * @param {object} quest - Entry from `daily.quests`.
    */
@@ -192,8 +476,18 @@ class DailyBot {
 
     let attempts = 0;
     let retriedTimeout = false;
+    // The game caps skips per quest per day (`max_limited_count` on
+    // /rest/quest/skip_quest_list). Most Pro quests are 1/day, raised to 3
+    // while a skip campaign is running; the Extra entries stay at 1. Use the
+    // per-quest value when the config carries one so an exhausted quest costs
+    // no extra click, and fall back to the global safety cap otherwise.
+    const attemptCap = questAttemptCap(
+      quest,
+      this.maxAttemptsPerQuest,
+      this.skipsLeft.get(questIdFromUrl(quest.url)),
+    );
 
-    while (this.isRunning && attempts < this.maxAttemptsPerQuest) {
+    while (this.isRunning && attempts < attemptCap) {
       if (this.isPaused) {
         await sleep(1000);
         continue;

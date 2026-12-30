@@ -19,7 +19,7 @@ class QuestBot {
     constructor(page, options = {}) {
         this.profileId = options.profileId || config.get("profile_id") || "p1";
         this.logger = createScopedLogger(this.profileId);
-        this.controller = new PageController(page, this.logger);
+        this.controller = new PageController(page, this.logger, this.profileId);
         this.questUrl = options.questUrl || config.get("quest.url");
         this.maxQuests = options.maxQuests || 0;
         this.battleMode = options.battleMode || "full_auto";

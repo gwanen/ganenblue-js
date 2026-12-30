@@ -89,7 +89,7 @@ ganenblue-js/
 │   ├── credentials.yaml  # Account login info (git-ignored)
 │   └── credentials.example.yaml  # Credentials template
 │
-├── tests/                # Jest suites (14 files, 186 tests)
+├── tests/                # Jest suites (15 files, 196 tests)
 │
 ├── scripts/              # Local tooling; git-ignored (.gitignore: `scripts/`)
 │
@@ -127,6 +127,7 @@ ganenblue-js/
   - `battle:start` - Battle begins
   - `battle:result` - Battle ends with loot/rewards (also fired for daily `skip_raid` results)
   - `quest:skip_result` - Daily quest skip accepted (`ok`, `raidId`) or rejected (HTTP status)
+  - `quest:skip_list` - Pro Quest List loaded: per-quest skips left, cap, open/skippable flags
   - `raid:error` - Raid entry failed (soldier/time limit)
   - `supporter:screen` - Raid supporter selection screen
   - Event parameters contain raw API response data
@@ -226,7 +227,19 @@ ganenblue-js/
   it before moving on. The CAPTCHA popup shares the same class
   (`.pop-usual.common-pop-error.pop-show`) and is checked first so it is never
   auto-dismissed — only the header text tells them apart
-- Repeats each quest until it fails (`daily.repeat_until_fail`), capped by `daily.max_attempts_per_quest`
+- Repeats each quest until it fails (`daily.repeat_until_fail`), capped per quest
+- **Daily limit preflight** (`daily.check_limits`, default true). Before running,
+  opens the Pro Quest List (`#quest/extra` -> `.btn-pro-list`), which fires
+  `/rest/quest/skip_quest_list`. `limited_count` is the skips LEFT today and
+  `max_limited_count` the cap in force; the cap is **not** a constant — a skip
+  campaign raises it (commonly 1/day -> 3/day), which is why it is read live
+  instead of hardcoded. Quests already spent are dropped before any navigation,
+  so each costs nothing instead of a nav + click + rejected-skip popup. The
+  NetworkListener event is `quest:skip_list`; if that XHR is missed, the popup
+  markup is the fallback (`.onm-banner-mask` = spent, `.btn-set-quest.disable`
+  with no `has-error` = not unlocked yet, e.g. Regalia Pro). Attempt cap order:
+  live `limited_count` -> entry `max_attempts` (off-campaign default)
+  -> `daily.max_attempts_per_quest`
 - Loot tracked via the shared `parseRewardChests()` helper (red/blue chests, gold bricks)
 - Logs a per-quest result table at the end of the session
 
@@ -241,6 +254,9 @@ ganenblue-js/
 ### Logging System (`src/utils/logger.js`)
 
 - Winston-based structured logging
+- Reads the `logging:` block in `config/default.yaml` (`level`, `file`, `console`).
+  That block used to be dead: `logger.js` hardcoded level `info` and both transports,
+  so none of the three keys did anything
 - Log levels: info, warn, error, debug
 - Scoped loggers for profile tracking: `createScopedLogger('p1')`
 - Contextual prefixes: `[Quest]`, `[Raid]`, `[Error]`, etc.
@@ -283,7 +299,7 @@ ganenblue-js/
 - **random.js** - `sleep()`, `randomDelay()`, bezier/gaussian helpers used by human-input
 - **humanizer.js** - Session pacing and delay distributions (see above)
 - **game-url.js** - Quest/raid URL parsing and validation (`isRaidUrl()` and friends)
-- **memory-watchdog.js** - RAM monitoring to prevent memory leaks
+- **memory-watchdog.js** - RAM monitoring, process **and** renderer (see Memory Management)
 - **config.js** - Configuration management (see above)
 - **logger.js** - Logging setup (see above)
 
@@ -343,6 +359,7 @@ Main configuration file. Structure:
 browser:
   browser_type: chrome   # locally installed Chrome, not the bundled Chromium
   headless: false
+  save_profile: true     # keep the bot's own profile dir -> warm HTTP cache
   width: 1920            # only applied when emulation.mode == 'custom'
   height: 1080           # otherwise browser.js hardcodes 600x850
   timeout: 30000
@@ -380,7 +397,8 @@ timeouts:
 
 daily:
   repeat_until_fail: true
-  max_attempts_per_quest: 20
+  check_limits: true           # read the live per-quest skip budget first
+  max_attempts_per_quest: 20   # last resort; entries carry max_attempts
   loop_list: false
   quests:
     - { id: omega_pro, name: Omega Pro, url: "https://...", enabled: true }
@@ -452,12 +470,33 @@ Bot can run multiple profiles simultaneously:
 
 ### Memory Management
 
-- `MemoryWatchdog` monitors RAM usage
+- `MemoryWatchdog` logs the Node/Electron process **and every registered renderer**.
+  The renderer half is the point: it previously logged only `process.memoryUsage()`,
+  which for a browser bot is the small half — the page's JS heap and its retained DOM
+  live in another process, so the numbers could sit flat while the thing that was
+  actually growing went unmeasured. `PageController` registers itself under its
+  `profileId` on construction and unregisters in `stop()`; metrics come from CDP
+  `Performance.getMetrics` (`JSHeapUsedSize`, `Documents`, `Nodes`, `JSEventListeners`).
+  A climbing `Documents` count is the signature of a detached-document leak
+- Only the Electron GUI starts the watchdog; CLI runs do not
 - Listener leak detection in NetworkListener (warns if count > 20 per event)
-- Manual `global.gc()` inside the battle loop is **time-keyed, not iteration-keyed**
-  (at most once a minute), and a periodic hard reload defers the next one since it has
-  just dropped the page context. It was previously `iterationCount % 100`, which at a
-  10ms loop meant a full heap scan every second — not the ~10s its comment claimed
+- `PageController.triggerGC()` collects the **renderer** heap via CDP
+  `HeapProfiler.collectGarbage`. It used to call `global.gc()`, which was wrong twice:
+  gated on `--expose-gc`, which no npm script passes, so it was a permanent no-op in
+  every real run; and even with the flag it collects Node's heap, not the page's. CDP
+  reaches the renderer without putting `window.gc` in the page, which is why the
+  renderer `--js-flags=--expose-gc` stays out of the launch args (`auditFingerprint`
+  grades it as a leak)
+- The GC call is **time-keyed, not iteration-keyed** (at most once a minute), and a
+  periodic hard reload defers the next one since it has just dropped the page context.
+  It was previously `iterationCount % 100`, which at a 10ms loop meant a full heap scan
+  every second — not the ~10s its comment claimed
+- `reloadHard()` does **not** clear the HTTP cache. The reload has already dropped the
+  page context, which is what frees the retained memory; wiping the cache on top of that
+  frees almost nothing and forces the whole SPA to be re-downloaded, re-parsed and
+  re-decoded on the next navigation — on a path that runs on every inactivity watchdog
+  and frame recovery. Periodic cache clearing still happens on the run-count schedule in
+  QuestBot/RaidBot (`bot.cache_clear_interval`, default every 30 runs)
 
 ### Runtime Cost
 
@@ -471,10 +510,17 @@ interval sets how often the renderer is forced to lay out.
   1s or more, so the interval does not interact with them
 - `stealth.turbo_css` (default true) collapses animation and transition time; the game
   animates sprites continuously, even idle
-- Known, unmeasured levers not taken: `save_profile` defaults false, so each launch gets
-  a fresh temp profile that is purged on close and re-downloads the whole game; the
-  Electron GUI costs main + renderer processes that CLI mode does not; headless and
-  `blocked_asset_types: [image, ...]` both trade detection signal for memory
+- `browser.save_profile` defaults **true**, so the bot's own isolated profile directory
+  survives between launches and the HTTP cache starts warm. It defaulted false, which
+  meant a throwaway temp profile each launch and a full re-download, re-parse and
+  re-decode of the game every start. This is the bot's directory, never the personal
+  Chrome profile. The GUI checkbox ("Stay Logged In") now ships checked, and `main.js`
+  only coerces the setting when the GUI actually has a value for it — `!!settings.x`
+  turned an absent setting into an explicit false that overrode the config default
+- Known, unmeasured levers not taken: the Electron GUI costs main + renderer processes
+  that CLI mode does not; headless and `blocked_asset_types: [image, ...]` both trade
+  detection signal for memory; the snapshot's `offsetWidth` reads force a layout flush
+  every `loop_interval`, which `checkVisibility()` or an adaptive interval would avoid
 
 No RSS or CPU figures are recorded here because none have been measured — the above are
 structural statements about call counts, not benchmarks.
@@ -600,14 +646,16 @@ only when the list is absent — an explicit `[]` wins.
 - **`Notification is not defined` in an evaluate** - `stealth.isolated_evaluate` routes
   `page.evaluate` through the isolated realm, which shares the DOM but not window
   globals. Probe window globals from the main world
-- **Memory leaks** - Long bot runs → Check NetworkListener listener counts, enable memory-watchdog
+- **Memory leaks** - Long bot runs → read the watchdog's `[Memory] Renderer <id>` lines,
+  not just the process line; a climbing `Docs` count means detached documents are being
+  retained across SPA reloads. NetworkListener listener counts are the other usual cause
 - **Network timeouts** - Slow connection → Increase timeout in `config/default.yaml`
 - **`npx jest` fails with an import error** - Use `npm test`; the ESM flag lives there
 
 ## Testing
 
 ```bash
-npm test                               # Run all Jest tests (14 suites, 186 tests)
+npm test                               # Run all Jest tests (15 suites, 196 tests)
 npm test -- tests/stealth.test.js      # One suite
 npm test -- --watch                    # Watch mode for TDD
 ```
@@ -625,6 +673,11 @@ Suites worth knowing:
 - `human-input.test.js` — pointer rates, dwell, overshoot
 - `raid-refresh-throttle.test.js` — pins the commonest refresh gap under 1%, guarding the
   resample-don't-clamp behaviour described under Session Pacing
+- `daily-bot.test.js` — the skip-list and popup classifiers, and that the live
+  campaign budget outranks the config `max_attempts`
+- `renderer-memory.test.js` — pins that `triggerGC` goes through CDP rather than
+  `global.gc`, that `reloadHard` leaves the HTTP cache alone, and that one dead renderer
+  does not hide the others in a watchdog sample
 
 ## Deployment
 

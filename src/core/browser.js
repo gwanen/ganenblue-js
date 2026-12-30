@@ -132,6 +132,31 @@ class BrowserManager {
     }
 
     /**
+     * Resolves the Servo (servoshell) executable.
+     *
+     * Servo is not Chromium-based and speaks WebDriver, not CDP, so puppeteer
+     * cannot drive it; see the launch() branch for what this is good for.
+     * There is no installer path to probe, so this reads SERVO_PATH / the
+     * `browser.servo_path` config first and falls back to the usual
+     * cargo release output.
+     *
+     * @returns {string|null} Path to servoshell.exe or null if not found.
+     */
+    getServoPath() {
+        const possiblePaths = [
+            this.config.servo_path,
+            process.env.SERVO_PATH,
+            path.join(os.homedir(), 'servo', 'target', 'release', 'servoshell.exe'),
+            path.join(os.homedir(), 'servo', 'target', 'debug', 'servoshell.exe'),
+        ].filter(Boolean);
+
+        for (const candidate of possiblePaths) {
+            if (existsSync(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    /**
      * Searches for Mozilla Firefox executable paths on Windows.
      * @returns {string|null} Path to firefox.exe or null if not found.
      */
@@ -157,7 +182,7 @@ class BrowserManager {
     async launch() {
         const browserType = this.config.browser_type || 'chromium';
         const emulation = this.config.emulation || {};
-        const saveProfile = this.config.save_profile || false;
+        const saveProfile = this.config.save_profile ?? true;
 
         let windowWidth = 600;
         let windowHeight = 850;
@@ -286,6 +311,15 @@ class BrowserManager {
                 this.logger.info('[Core] Browser: Google Chrome');
             } else {
                 this.logger.warn('[Core] Browser detection: Chrome not found (Falling back to Chromium)');
+            }
+        } else if (browserType === 'servo') {
+            const servoPath = this.getServoPath();
+            if (servoPath) {
+                launchOptions.executablePath = servoPath;
+                this.logger.info(`[Core] Browser: Servo (${servoPath})`);
+                this.logger.warn('[Core] Servo speaks WebDriver, not CDP -- puppeteer.launch() will not attach. Expect a launch timeout.');
+            } else {
+                this.logger.warn('[Core] Browser detection: Servo not found (Falling back to Chromium)');
             }
         } else if (browserType === 'firefox') {
             const firefoxPath = this.getFirefoxPath();
