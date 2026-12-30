@@ -90,7 +90,7 @@ daily:
       enabled: true
 
 browser:
-  # chromium | chrome | edge | brave | firefox
+  # chromium | chrome | edge | brave | firefox | servo
   #
   # 'chrome' uses the locally installed, auto-updating Google Chrome instead of
   # the Chromium puppeteer ships with. That bundled build lags real stable by
@@ -99,6 +99,13 @@ browser:
   # The bot still launches with its own isolated profile directory, so the
   # personal Chrome profile, its cookies and its sessions are never touched.
   browser_type: 'chrome'
+
+  # 'servo' is experimental and currently non-functional: servoshell exposes
+  # WebDriver, not CDP, so puppeteer.launch() cannot attach to it and the
+  # launch times out. The selection, path resolution and logging are wired up
+  # so the rest only needs a WebDriver transport. Path order: this key,
+  # $SERVO_PATH, then ~/servo/target/{release,debug}/servoshell.exe.
+  servo_path: ''
   headless: false
 
   # Keep the bot's own isolated profile directory between launches instead of
