@@ -127,6 +127,7 @@ ganenblue-js/
   - `battle:start` - Battle begins
   - `battle:result` - Battle ends with loot/rewards (also fired for daily `skip_raid` results)
   - `quest:skip_result` - Daily quest skip accepted (`ok`, `raidId`) or rejected (HTTP status)
+  - `quest:skip_list` - Pro Quest List loaded: per-quest skips left, cap, open/skippable flags
   - `raid:error` - Raid entry failed (soldier/time limit)
   - `supporter:screen` - Raid supporter selection screen
   - Event parameters contain raw API response data
@@ -226,7 +227,19 @@ ganenblue-js/
   it before moving on. The CAPTCHA popup shares the same class
   (`.pop-usual.common-pop-error.pop-show`) and is checked first so it is never
   auto-dismissed — only the header text tells them apart
-- Repeats each quest until it fails (`daily.repeat_until_fail`), capped by `daily.max_attempts_per_quest`
+- Repeats each quest until it fails (`daily.repeat_until_fail`), capped per quest
+- **Daily limit preflight** (`daily.check_limits`, default true). Before running,
+  opens the Pro Quest List (`#quest/extra` -> `.btn-pro-list`), which fires
+  `/rest/quest/skip_quest_list`. `limited_count` is the skips LEFT today and
+  `max_limited_count` the cap in force; the cap is **not** a constant — a skip
+  campaign raises it (commonly 1/day -> 3/day), which is why it is read live
+  instead of hardcoded. Quests already spent are dropped before any navigation,
+  so each costs nothing instead of a nav + click + rejected-skip popup. The
+  NetworkListener event is `quest:skip_list`; if that XHR is missed, the popup
+  markup is the fallback (`.onm-banner-mask` = spent, `.btn-set-quest.disable`
+  with no `has-error` = not unlocked yet, e.g. Regalia Pro). Attempt cap order:
+  live `limited_count` -> entry `max_attempts` (off-campaign default)
+  -> `daily.max_attempts_per_quest`
 - Loot tracked via the shared `parseRewardChests()` helper (red/blue chests, gold bricks)
 - Logs a per-quest result table at the end of the session
 
@@ -384,7 +397,8 @@ timeouts:
 
 daily:
   repeat_until_fail: true
-  max_attempts_per_quest: 20
+  check_limits: true           # read the live per-quest skip budget first
+  max_attempts_per_quest: 20   # last resort; entries carry max_attempts
   loop_list: false
   quests:
     - { id: omega_pro, name: Omega Pro, url: "https://...", enabled: true }
@@ -659,6 +673,8 @@ Suites worth knowing:
 - `human-input.test.js` — pointer rates, dwell, overshoot
 - `raid-refresh-throttle.test.js` — pins the commonest refresh gap under 1%, guarding the
   resample-don't-clamp behaviour described under Session Pacing
+- `daily-bot.test.js` — the skip-list and popup classifiers, and that the live
+  campaign budget outranks the config `max_attempts`
 - `renderer-memory.test.js` — pins that `triggerGC` goes through CDP rather than
   `global.gc`, that `reloadHard` leaves the HTTP cache alone, and that one dead renderer
   does not hide the others in a watchdog sample

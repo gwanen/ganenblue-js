@@ -135,6 +135,30 @@ class NetworkListener extends EventEmitter {
 
             // --- Daily Quest Skip Detection ---
 
+            // The Pro Quest List popup fetches /rest/quest/skip_quest_list, which
+            // is the only place the game states each quest's daily skip cap and
+            // how much of it is left. The cap is not a constant: a skip campaign
+            // raises it (max_campaign_limited_count, usually 1 -> 3), so reading
+            // it beats hardcoding either value.
+            if (url.includes('/quest/skip_quest_list')) {
+                const json = await response.json().catch(() => null);
+                const groups = json?.list && typeof json.list === 'object' ? Object.values(json.list) : [];
+                const quests = groups.flat().filter(Boolean).map((q) => ({
+                    questId: String(q.quest_id ?? ''),
+                    name: q.quest_name || q.chapter_name || '',
+                    // limited_count is what is LEFT today, max_limited_count the
+                    // cap in force right now (campaign value while one runs).
+                    remaining: Number(q.limited_count ?? 0),
+                    max: Number(q.max_limited_count ?? 0),
+                    canSkip: q.is_quest_skip !== false,
+                    isOpen: q.is_open !== false,
+                }));
+
+                this.logger.debug(`[Status] Signal: Skip quest list (${quests.length} quests)`);
+                this.emit('quest:skip_list', { quests });
+                return;
+            }
+
             // Daily "skip" quests never enter battle: the OK button POSTs to questskip/skip.
             // 200 + raid_id means a skip was consumed; 500 means the quest is exhausted.
             if (url.includes('/quest/questskip/skip')) {
