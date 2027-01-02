@@ -45,15 +45,25 @@ function createWindow() {
     height: 720,
     minWidth: 260,
     minHeight: 520,
+    // Shown only once the first paint is ready: a blank frame costs nothing
+    // to look at but does cost a full layout + paint of the default white page.
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      // The launcher has no prose to check. Spellcheck loads a dictionary into
+      // the renderer and runs over every input the profile forms carry.
+      spellcheck: false,
+      // Explicit, because this window is a status panel that is minimised for
+      // most of a session: let Chromium throttle its timers when it is hidden.
+      backgroundThrottling: true,
     },
     // skipTaskbar: true, // Removed to show in taskbar
   });
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
+  mainWindow.once("ready-to-show", () => mainWindow.show());
 
   // Open DevTools in development
   // mainWindow.webContents.openDevTools();
@@ -71,6 +81,15 @@ function showNotification(title, body, playSound = false) {
   if (playSound && mainWindow) {
     mainWindow.webContents.send("play-sound", "notification");
   }
+}
+
+// A status panel with no video, canvas or 3D has nothing for the GPU process
+// to do, and that process is a real resident cost (tens of MB) on top of main
+// and renderer. Opt-in rather than default: software rasterisation can look
+// different on some drivers, and this must be set before `ready`.
+if (config.get("gui.disable_hardware_acceleration") === true) {
+  app.disableHardwareAcceleration();
+  logger.info("[System] Hardware acceleration disabled for the launcher window");
 }
 
 app.whenReady().then(() => {

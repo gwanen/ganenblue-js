@@ -310,3 +310,10 @@ timeouts:
     pending_detail_xhr: 2000    # Additional wait for detail XHR in pending battles
     pending_hard_timeout: 5000  # Hard timeout for pending battle processing
     cooldown: 5000              # Cooldown per step (used in 15s total cooldown)
+
+# Electron launcher window (GUI only; nothing here touches the bot's own Chrome)
+gui:
+  # Drops the GPU process for the launcher window. The panel is static text and
+  # CSS, so there is nothing to accelerate, but software rasterisation renders
+  # differently on some drivers — hence opt-in. Must be read before app ready.
+  disable_hardware_acceleration: false

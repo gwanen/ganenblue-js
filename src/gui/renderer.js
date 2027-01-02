@@ -229,8 +229,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     dom.global.logContainers.all = document.getElementById('log-container-all');
 
     // Client-side run timer — ticks every second so the timer is always live
-    // without waiting for IPC updates from the main process.
-    setInterval(() => {
+    // without waiting for IPC updates from the main process. It is started and
+    // stopped by syncRunTimer() rather than left running for the life of the
+    // window: an idle launcher woke the renderer once a second to walk two
+    // profiles and touch nothing.
+    document.addEventListener('visibilitychange', () => {
+        document.body.classList.toggle('app-hidden', document.hidden);
+        syncRunTimer();
+    });
+    document.body.classList.toggle('app-hidden', document.hidden);
+
+    _runTimerTick = () => {
         for (const pid of profiles) {
             const s = profileState[pid];
             if (!s.isRunning || !s.startTime) continue;
@@ -244,8 +253,29 @@ document.addEventListener('DOMContentLoaded', async () => {
                 timerEl.textContent = `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${sc.toString().padStart(2, '0')}`;
             }
         }
-    }, 1000);
+    };
+
+    syncRunTimer();
 });
+
+// Run the one-second timer only when it has something to show: at least one
+// profile running and the window actually visible. On resume the next tick
+// recomputes from startTime, so a paused interval loses nothing.
+let _runTimer = null;
+let _runTimerTick = null;
+
+function syncRunTimer() {
+    const wanted = !document.hidden &&
+        profiles.some((pid) => profileState[pid].isRunning && profileState[pid].startTime);
+
+    if (wanted && !_runTimer && _runTimerTick) {
+        _runTimerTick();
+        _runTimer = setInterval(_runTimerTick, 1000);
+    } else if (!wanted && _runTimer) {
+        clearInterval(_runTimer);
+        _runTimer = null;
+    }
+}
 
 // === Daily Mode ===
 
@@ -525,6 +555,10 @@ function setupProfileListeners(pid) {
 function updateProfileUI(pid) {
     const s = profileState[pid];
     const els = dom[pid];
+
+    // Every run-state change lands here, so this is the one place the timer
+    // has to be re-evaluated from.
+    syncRunTimer();
 
     // Status Badge — a pause is not always a CAPTCHA, so show what the bot
     // actually reported and fall back to a neutral label.

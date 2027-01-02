@@ -130,41 +130,65 @@
         border: 1px solid rgba(239, 68, 68, 0.2);
       }
 
+      /* The running/paused badges pulse for the whole length of a session, so
+         this is the one animation that is always on. Animating box-shadow
+         repainted the badge every frame; the glow now sits on a pseudo-element
+         whose opacity is animated, which the compositor handles without paint. */
+      .status-Running,
+      .status-Paused {
+        position: relative;
+      }
+
+      .status-Running::after,
+      .status-Paused::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        animation: pulse-glow 2s infinite;
+        will-change: opacity;
+      }
+
       .status-Running {
         background: rgba(16, 185, 129, 0.1);
         color: var(--accent-green);
         border: 1px solid rgba(16, 185, 129, 0.2);
-        box-shadow: 0 0 15px rgba(16, 185, 129, 0.2);
-        animation: pulse-glow 2s infinite;
+      }
+
+      .status-Running::after {
+        box-shadow: 0 0 25px rgba(16, 185, 129, 0.4);
       }
 
       .status-Paused {
         background: rgba(245, 158, 11, 0.1);
         color: #f59e0b;
         border: 1px solid rgba(245, 158, 11, 0.2);
-        box-shadow: 0 0 15px rgba(245, 158, 11, 0.2);
-        animation: pulse-glow-paused 2s infinite;
       }
 
-      @keyframes pulse-glow-paused {
-        0%,
-        100% {
-          box-shadow: 0 0 15px rgba(245, 158, 11, 0.2);
-        }
-        50% {
-          box-shadow: 0 0 25px rgba(245, 158, 11, 0.4);
-        }
+      .status-Paused::after {
+        box-shadow: 0 0 25px rgba(245, 158, 11, 0.4);
       }
 
       @keyframes pulse-glow {
         0%,
         100% {
-          box-shadow: 0 0 15px rgba(16, 185, 129, 0.2);
+          opacity: 0.5;
         }
 
         50% {
-          box-shadow: 0 0 25px rgba(16, 185, 129, 0.4);
+          opacity: 1;
         }
+      }
+
+      /* Minimised or on another desktop, the infinite badge/shine/spinner
+         animations still burn frames. `hidden` is set from the renderer on
+         visibilitychange. Chromium throttles background renderers but does not
+         stop compositing them. */
+      body.app-hidden *,
+      body.app-hidden *::before,
+      body.app-hidden *::after {
+        animation-play-state: paused !important;
       }
 
       .container {
@@ -180,11 +204,16 @@
         border-radius: 12px;
         padding: var(--space-md);
         box-shadow: var(--card-shadow);
-        backdrop-filter: var(--glass-blur);
-        -webkit-backdrop-filter: var(--glass-blur);
+        /* No backdrop-filter here: the only thing behind a panel is the flat
+           body background, so the blur produced no visible difference while
+           still forcing a GPU readback pass on every frame that touched it.
+           The transition is named rather than `all` so a width or height
+           change can't drag layout into a 300ms animation. */
         overflow-y: auto;
         overflow-x: hidden;
-        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        transition:
+          border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+          background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
       }
 
       .panel:hover {
@@ -734,10 +763,12 @@
         overflow: hidden;
       }
 
+      /* transform, not `left`: animating `left` relayouts the progress bar on
+         every frame of a loop that never stops while a bot is running. */
       .progress-shine {
         position: absolute;
         top: 0;
-        left: -100%;
+        left: 0;
         width: 100%;
         height: 100%;
         background: linear-gradient(
@@ -746,12 +777,14 @@
           rgba(255, 255, 255, 0.3),
           transparent
         );
+        transform: translateX(-100%);
+        will-change: transform;
         animation: shine 2s infinite;
       }
 
       @keyframes shine {
         to {
-          left: 100%;
+          transform: translateX(100%);
         }
       }
 
