@@ -101,7 +101,7 @@ class SkipBot {
         const runStartTime = Date.now();
 
         // --- 1. Play Again ---
-        const playAgainSelector = '.btn-retry.cnt-quest';
+        const playAgainSelector = config.selector('skip.retryButton');
         this.logger.debug('[Skip] Waiting for Play Again button');
         if (await this.controller.elementExists(playAgainSelector, 30000)) {
             await sleep(randomDelay(200, 400));
@@ -112,7 +112,7 @@ class SkipBot {
         }
 
         // --- 2. Claim Loot ---
-        const claimLootSelector = '.btn-usual-next';
+        const claimLootSelector = config.selector('skip.nextButton');
         this.logger.debug('[Skip] Waiting for Claim Loot button');
         if (await this.controller.elementExists(claimLootSelector, 10000)) {
             await sleep(randomDelay(200, 400));
@@ -123,7 +123,7 @@ class SkipBot {
         }
 
         // --- 3. OK (First popup) ---
-        const firstOkSelector = '.prt-popup-footer .btn-usual-ok';
+        const firstOkSelector = config.selector('skip.popupFooterOk');
         this.logger.debug('[Skip] Waiting for first OK button');
         if (await this.controller.elementExists(firstOkSelector, 10000, true)) {
             await sleep(randomDelay(100, 300));
@@ -134,7 +134,7 @@ class SkipBot {
         }
 
         // --- 3.5 Character Rank Up Animation ---
-        const rankUpSelector = '.onm-anim-parts';
+        const rankUpSelector = config.selector('skip.animParts');
         this.logger.debug('[Skip] Checking for character rank up animation');
         let rankUpCount = 0;
         const maxRankUps = 6;
@@ -153,7 +153,7 @@ class SkipBot {
         }
 
         // --- 4. OK (Event Items popup) ---
-        const eventOkSelector = '.pop-usual.pop-event-item.pop-show .btn-usual-ok';
+        const eventOkSelector = config.selector('skip.eventItemOk');
         this.logger.debug('[Skip] Waiting for event OK button');
         if (await this.controller.elementExists(eventOkSelector, 10000, true)) {
             await sleep(randomDelay(100, 300));

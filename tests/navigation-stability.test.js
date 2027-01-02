@@ -21,12 +21,22 @@ jest.unstable_mockModule("../src/utils/logger.js", () => ({
   })),
 }));
 
+// Selectors come from config.selector(), not config.get(): `navigation.*` lives
+// in selectors.yaml, so reading it with get() silently returned undefined and
+// fell through to a hardcoded literal.
+const SELECTORS = {
+  "navigation.footerReload": ".btn-treasure-footer-reload",
+  "common.loadingAny": "#loading, .loading-wrapper, .prt-loading",
+};
+
 jest.unstable_mockModule("../src/utils/config.js", () => ({
   default: {
-    get: jest.fn((key) => {
-      if (key === "navigation.footerReload") return ".btn-treasure-footer-reload";
-      return null;
+    get: jest.fn(() => null),
+    selector: jest.fn((key) => {
+      if (!(key in SELECTORS)) throw new Error(`Unknown selector key: ${key}`);
+      return SELECTORS[key];
     }),
+    selectorGroup: jest.fn(() => ({})),
   },
 }));
 

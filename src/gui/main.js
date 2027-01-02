@@ -41,7 +41,7 @@ function getInstance(profileId) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 520,
+    width: 280,
     height: 720,
     minWidth: 260,
     minHeight: 520,

@@ -81,15 +81,16 @@ ganenblue-js/
 │       ├── logger.js     # Winston logging setup & scoped loggers
 │       ├── memory-watchdog.js  # Memory usage monitoring
 │       ├── notifier.js   # Desktop/console notifications
+│       ├── selector-health.js # Selector drift detection
 │       └── random.js     # Delay & randomization utilities
 │
 ├── config/               # Configuration files
 │   ├── default.yaml      # Main bot configuration
-│   ├── selectors.yaml    # CSS selectors for DOM elements
+│   ├── selectors.yaml    # Every DOM selector, grouped (see below)
 │   ├── credentials.yaml  # Account login info (git-ignored)
 │   └── credentials.example.yaml  # Credentials template
 │
-├── tests/                # Jest suites (15 files, 196 tests)
+├── tests/                # Jest suites (16 files, 229 tests)
 │
 ├── scripts/              # Local tooling; git-ignored (.gitignore: `scripts/`)
 │
@@ -246,7 +247,15 @@ ganenblue-js/
 ### Configuration System (`src/utils/config.js`)
 
 - Loads `config/default.yaml` on startup
-- Loads game selectors from `config/selectors.yaml`
+- Loads game selectors from `config/selectors.yaml`; reach them with
+  `config.selector('battle.attackButton')` (one selector) or
+  `config.selectorGroup('battle')` (a whole group, for `page.evaluate`).
+  `selector()` **throws on an unknown key** rather than returning undefined —
+  a typo that resolves to undefined turns every lookup for it into a silent
+  timeout, which is the exact failure selector centralization exists to catch.
+  `config.get()` does **not** read selectors: `page-controller.js` used to call
+  `config.get("navigation.footerReload")`, which lives in selectors.yaml, so it
+  always fell through to a hardcoded literal
 - Merges environment variable overrides (e.g., `QUEST_URL=...`)
 - Dot-notation access: `config.get('bot.quest_url')`
 - Runtime updates: `config.set('bot.quest_url', 'https://...')`
@@ -410,7 +419,35 @@ config says.
 
 ### `config/selectors.yaml`
 
-CSS selectors for game elements (quest button, raid list, etc.). Maps UI element locations for reliable DOM queries across game updates.
+**Every DOM selector the bot uses.** Nothing under `src/` holds a selector
+literal — a game UI change is one YAML edit rather than a hunt through five bot
+modules, and `tests/selectors.test.js` fails if a literal creeps back into
+`src/bot/`. Groups: `common`, `quest`, `battle`, `raid`, `daily`, `auto_quest`,
+`skip`, `replicard`, `login`, `navigation`, plus `health.always_present`.
+
+Selectors used inside `page.evaluate()` must be **passed as arguments**:
+evaluated code runs in the page and cannot close over module scope. The bots
+hand whole groups in (`evaluate((sel) => ..., this.selectors)`) rather than
+threading them one at a time.
+
+URL fragments (`#result`, `#quest/assist`) are **not** selectors and stay in the
+code that navigates.
+
+### Selector Drift Detection (`src/utils/selector-health.js`)
+
+A broken selector is a quiet failure: lookups just time out, so the bot degrades
+into retry loops and reports nothing. Two checks turn that into a log line:
+
+- **Runtime tracking** — `PageController.waitForElement()` / `elementExists()`
+  record every lookup's outcome. A selector looked up many times that has
+  *never* matched is drift; one that matched even once is merely
+  screen-specific, which is why the threshold is `hits === 0 && misses >= 10`
+  rather than a single miss. Reported from `PageController.stop()`, naming the
+  `selectors.yaml` key, not just the CSS string
+- **Startup check** — `checkAlwaysPresentSelectors()` in `bot-common.js` probes
+  the keys under `health.always_present` once per session. Only screen-agnostic
+  selectors belong on that list; everything else can only be judged at runtime.
+  Fire-and-forget — a stale selector is worth a warning, never a failed start
 
 ### `config/credentials.yaml`
 
@@ -634,7 +671,11 @@ only when the list is absent — an explicit `[]` wins.
 
 ### Common Issues
 
-- **Selector mismatches** - Game UI changes break CSS selectors → Update `selectors.yaml`
+- **Selector mismatches** - Game UI changes break CSS selectors → Update
+  `selectors.yaml`. Don't guess which one: the `[Selectors]` warnings at startup
+  and at `PageController.stop()` name the key that never matched (see Selector
+  Drift Detection). Never fix one by inlining a literal in a bot module —
+  `tests/selectors.test.js` fails on that
 - **Bot detection** - Re-run the verification script (see Stealth Mode) rather than
   guessing; `src/cli/test-stealth.js` does not exercise the real launch path
 - **Game assets failing to load** - Check the request filter first. Tracker matching is
@@ -655,7 +696,7 @@ only when the list is absent — an explicit `[]` wins.
 ## Testing
 
 ```bash
-npm test                               # Run all Jest tests (15 suites, 196 tests)
+npm test                               # Run all Jest tests (16 suites, 229 tests)
 npm test -- tests/stealth.test.js      # One suite
 npm test -- --watch                    # Watch mode for TDD
 ```
@@ -675,6 +716,9 @@ Suites worth knowing:
   resample-don't-clamp behaviour described under Session Pacing
 - `daily-bot.test.js` — the skip-list and popup classifiers, and that the live
   campaign budget outranks the config `max_attempts`
+- `selectors.test.js` — pins that every `config.selector()` / `selectorGroup()`
+  key in `src/` resolves, that no selector literal survives in `src/bot/`, and
+  the drift-detection thresholds
 - `renderer-memory.test.js` — pins that `triggerGC` goes through CDP rather than
   `global.gc`, that `reloadHard` leaves the HTTP cache alone, and that one dead renderer
   does not hide the others in a watchdog sample

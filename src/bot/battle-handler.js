@@ -16,7 +16,12 @@ class BattleHandler {
     constructor(page, options = {}) {
         // Reuse parent bot's PageController if provided to avoid duplicate NetworkListeners
         this.controller = options.controller || new PageController(page);
-        this.selectors = config.selectors.battle;
+        // Selector groups come from config/selectors.yaml; nothing here holds a
+        // selector literal, so a game UI change is one YAML edit. Groups are
+        // handed whole to page.evaluate() — evaluated code runs in the page and
+        // cannot close over module scope.
+        this.selectors = config.selectorGroup("battle");
+        this.common = config.selectorGroup("common");
         this.stopped = false;
         this.battleStartTime = null;
         this.lastBattleDuration = 0;
@@ -117,15 +122,15 @@ class BattleHandler {
       }
 
       const loadSelector =
-        mode === "semi_auto" ? this.selectors.attackButton : ".btn-auto";
+        mode === "semi_auto" ? this.selectors.attackButton : this.selectors.autoButton;
 
       // Pre-Battle (initial load): start.json fires before listener registers, so check DOM directly
       if (this.preBattleAutoAttack !== "off") {
         const loadingVisible = await this.controller.page
-          .evaluate(() => {
-            const el = document.querySelector(".prt-start-direction");
+          .evaluate((sel) => {
+            const el = document.querySelector(sel);
             return el ? el.style.display !== "none" : false;
-          })
+          }, this.selectors.startDirection)
           .catch(() => false);
         if (loadingVisible) this._doPrebattleTap().catch(() => { });
       }
@@ -184,7 +189,7 @@ class BattleHandler {
           }
         } else if (!isResultUrl(currentUrl)) {
           // Safety: Check for a lagged confirmation button (OK) before throwing error
-          const okBtn = ".btn-usual-ok";
+          const okBtn = this.common.okButton;
           if (await this.controller.elementExists(okBtn, 2000, true)) {
             this.logger.info(
               "[Battle] Late confirmation button detected. Clicking",
@@ -329,14 +334,14 @@ class BattleHandler {
      */
     async _doPrebattleTap() {
     try {
-      const coords = await this.controller.page.evaluate(() => {
-        const el = document.querySelector(".prt-auto-setting");
+      const coords = await this.controller.page.evaluate((sel) => {
+        const el = document.querySelector(sel);
         if (el) {
           const r = el.getBoundingClientRect();
           if (r.width > 0) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         }
         return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
-      });
+      }, this.selectors.autoSettingPanel);
 
       const client = await this.controller.page.target().createCDPSession();
       try {
@@ -353,7 +358,7 @@ class BattleHandler {
         await client.detach().catch(() => { });
       }
 
-      const confirmed = await this.controller.waitForElement(".btn-ready-auto", 500);
+      const confirmed = await this.controller.waitForElement(this.selectors.readyAutoButton, 500);
       this.logger.info(confirmed
         ? "[Battle] Pre-Battle: Auto attack armed"
         : "[Battle] Pre-Battle: btn-ready-auto not detected"
@@ -422,7 +427,7 @@ class BattleHandler {
 
         // btn-ready-auto persists in DOM after loading screen hides — reliable FA-armed signal
         const preBattleArmed = await this.controller.page
-          .evaluate(() => !!document.querySelector(".btn-ready-auto"))
+          .evaluate((sel) => !!document.querySelector(sel), this.selectors.readyAutoButton)
           .catch(() => false);
 
         if (preBattleArmed) {
@@ -450,12 +455,12 @@ class BattleHandler {
         // 1.5 Handle "Waiting for last turn" popup
         if (
           await this.controller.elementExists(
-            ".pop-usual.common-pop-error.pop-show",
+            this.selectors.errorPopup,
             100,
           )
         ) {
           const errorText = await this.controller.getText(
-            ".pop-usual.common-pop-error.pop-show .txt-popup-body",
+            this.selectors.errorPopupBody,
           );
           if (errorText.includes("Waiting for last turn")) {
             await this.controller.reloadHard();
@@ -467,7 +472,7 @@ class BattleHandler {
 
         // 1.6 Handle "Battle Concluded" popup
         if (
-          await this.controller.elementExists(".pop-rematch-fail.pop-show", 100)
+          await this.controller.elementExists(this.selectors.rematchFailPopup, 100)
         ) {
           await this.controller.reloadHard();
           await sleep(200);
@@ -478,7 +483,7 @@ class BattleHandler {
         // 1.7 Handle "Battle Already Ended" / assist raid popup
         // Fires when the raid ended between the page load and the FA click landing
         if (
-          await this.controller.elementExists(".pop-result-assist-raid.pop-show", 100)
+          await this.controller.elementExists(this.selectors.assistRaidResult, 100)
         ) {
           this.logger.info("[Battle] Already ended popup detected after FA click");
           await this.controller.reloadHard();
@@ -511,7 +516,7 @@ class BattleHandler {
      * @returns {Promise<boolean>} True if the attack was network-confirmed.
      */
     async handleSemiAuto(skipReloadOnTimeout = false) {
-    const activeSelector = ".btn-attack-start.display-on";
+    const activeSelector = this.selectors.attackButtonReady;
 
     // Step 1: Wait for the attack button to become visible.
     // A single mutation-observer-backed visibility wait (one round-trip) bounded
@@ -605,11 +610,7 @@ class BattleHandler {
       );
       // Check if battle ended
       const ended = await this.controller.page
-        .evaluate(() => {
-          return !!document.querySelector(
-            ".prt-result, #js-result, .pop-cheer, .btn-cheer",
-          );
-        })
+        .evaluate((sel) => !!document.querySelector(sel), this.selectors.resultOrCheer)
         .catch(() => false);
       if (ended) {
         this.logger.info("[Battle] State: Combat concluded (Skipping attack)");
@@ -623,17 +624,15 @@ class BattleHandler {
     if (this.stopped) return false;
 
     const isEnded = await this.controller.page
-      .evaluate(() => {
+      .evaluate((sel) => {
         const href = window.location.href;
-        const resultVisible = !!document.querySelector(
-          ".prt-result, #js-result, .cnt-result",
-        );
+        const resultVisible = !!document.querySelector(sel);
         return (
           href.includes("#result") ||
           href.includes("/result/content/index/") ||
           resultVisible
         );
-      })
+      }, this.selectors.resultAny)
       .catch(() => false);
 
     if (isEnded) {
@@ -1302,13 +1301,11 @@ class BattleHandler {
       .evaluate((selectors) => {
         if (document.querySelector(selectors.emptyResultNotice))
           return "empty_result";
-        const cheer = document.querySelector(
-          ".pop-cheer.pop-show, .btn-cheer, .btn-salute",
-        );
+        const cheer = document.querySelector(selectors.cheerPopup);
         if (cheer && cheer.offsetWidth > 0) return "wiped";
-        const rematch = document.querySelector(".pop-rematch-fail.pop-show");
+        const rematch = document.querySelector(selectors.rematchFailPopup);
         if (rematch && rematch.offsetWidth > 0) return "wiped";
-        const elixir = document.querySelector(".pop-use-elixir, .img-elixir");
+        const elixir = document.querySelector(selectors.elixirPopup);
         if (elixir && elixir.offsetWidth > 0) return "wiped";
         return null;
       }, this.selectors)
@@ -1336,20 +1333,14 @@ class BattleHandler {
 
     const foundState = await this.controller.page
       .waitForFunction(
-        () => {
-          const ui = document.querySelector(
-            ".btn-attack-start, .btn-auto, .btn-usual-cancel",
-          );
+        (sel) => {
+          const ui = document.querySelector(sel.battleUiAny);
           if (ui && ui.offsetWidth > 0) return "battle";
 
-          const cheer = document.querySelector(
-            ".pop-cheer.pop-show, .btn-cheer, .btn-salute",
-          );
+          const cheer = document.querySelector(sel.cheerPopup);
           if (cheer && cheer.offsetWidth > 0) return "wiped";
 
-          const ended = document.querySelector(
-            ".prt-result, #js-result, .pop-result-assist-raid.pop-show, .pop-usual.pop-show",
-          );
+          const ended = document.querySelector(sel.resultOrPopup);
           if (ended && ended.offsetWidth > 0) return "ended";
 
           const href = window.location.href;
@@ -1364,6 +1355,7 @@ class BattleHandler {
           return null;
         },
         { timeout: 2000 },
+        this.selectors,
       )
       .then((res) => res.jsonValue())
       .catch(() => null);
@@ -1430,7 +1422,7 @@ class BattleHandler {
      */
     async checkEarlyBattleEndPopup(questMode = false) {
     const popupData = await this.controller.page
-      .evaluate((skipResultElement) => {
+      .evaluate((skipResultElement, sel) => {
         // Skip result page check in quest mode - elements may be stale from previous battle
         if (!skipResultElement) {
           const href = window.location.href;
@@ -1438,21 +1430,15 @@ class BattleHandler {
             href.includes("#result") ||
             href.includes("/result/content/index/") ||
             href.includes("/result_multi/content/index/");
-          const resultElement = document.querySelector(
-            ".prt-result, .cnt-result",
-          );
+          const resultElement = document.querySelector(sel.resultBasic);
           if (isResultUrl || (resultElement && resultElement.offsetWidth > 0)) {
             return { state: "ended", text: "Result page detected" };
           }
         }
 
-        const assistRaidPopup = document.querySelector(
-          ".pop-result-assist-raid.pop-show",
-        );
+        const assistRaidPopup = document.querySelector(sel.assistRaidResult);
         if (assistRaidPopup && assistRaidPopup.offsetWidth > 0) {
-          const body = assistRaidPopup.querySelector(
-            "#popup-body, .txt-popup-body, .prt-popup-body",
-          );
+          const body = assistRaidPopup.querySelector(sel.popupBodyAny);
           const rawText = body ? body.textContent.trim() : "";
           const text = rawText.toLowerCase();
           if (
@@ -1465,12 +1451,12 @@ class BattleHandler {
           }
         }
 
-        const okBtn = document.querySelector(".btn-usual-ok");
+        const okBtn = document.querySelector(sel.okButton);
         if (!okBtn || okBtn.offsetWidth === 0) return null;
 
         const body =
-          document.querySelector(".txt-popup-body") ||
-          document.querySelector(".prt-popup-body");
+          document.querySelector(sel.popupBody) ||
+          document.querySelector(sel.popupBodyAlt);
         if (!body) return null;
 
         const rawText = body.textContent.trim();
@@ -1494,7 +1480,7 @@ class BattleHandler {
         }
 
         return null;
-      }, questMode)
+      }, questMode, { ...this.selectors, ...this.common })
       .catch(() => null);
 
     if (popupData) {
@@ -1524,9 +1510,7 @@ class BattleHandler {
    * this bot was still producing.
    */
   async dismissSalutePopup() {
-    const buttonSelector =
-      ".pop-salute.pop-show .btn-usual-ok, .pop-salute.pop-show .btn-usual-cancel, " +
-      ".pop-cheer.pop-show .btn-usual-ok, .pop-cheer.pop-show .btn-usual-cancel";
+    const buttonSelector = this.selectors.salutePopupButtons;
 
     const visible = await this.controller.page
       .evaluate((sel) => {
@@ -1570,9 +1554,7 @@ class BattleHandler {
           res.turn = parseInt(turnElem.textContent, 10) || 0;
         } else {
           // Fallback turn detection (older/alternative UI)
-          const turnCounter = document.querySelector(
-            ".prt-turn-info, #js-turn-num, #js-turn-num-count",
-          );
+          const turnCounter = document.querySelector(selectors.turnInfoAny);
           if (turnCounter) {
             const digits = turnCounter.querySelectorAll('div[class*="num-info"]');
             if (digits && digits.length > 0) {
@@ -1588,9 +1570,9 @@ class BattleHandler {
 
         // 2. Honors (Robust Detection)
         // Priority 1: User row in contribution list (most reliable across all raid types)
-        const userRow = document.querySelector(".lis-user.guild-member");
+        const userRow = document.querySelector(selectors.honorRow);
         if (userRow) {
-          const pointEl = userRow.querySelector(".txt-point");
+          const pointEl = userRow.querySelector(selectors.honorPoint);
           if (pointEl) {
             res.honors =
               parseInt(pointEl.textContent.replace(/[,/pt]/g, ""), 10) || 0;
@@ -1599,7 +1581,7 @@ class BattleHandler {
 
         // Priority 2: Total honor counter (fallback for GW/Events where user row might be hidden or delayed)
         if (!res.honors) {
-          const honorElem = document.querySelector(".prt-total-honor");
+          const honorElem = document.querySelector(selectors.totalHonor);
           if (honorElem) {
             res.honors =
               parseInt(honorElem.textContent.replace(/[,/]/g, ""), 10) || 0;
@@ -1607,9 +1589,7 @@ class BattleHandler {
         }
 
         // 3. Terminal States
-        const result = document.querySelector(
-          ".prt-result, #js-result, .cnt-result, .prt-result-head",
-        );
+        const result = document.querySelector(selectors.resultAnyWithHead);
         if (result && result.offsetWidth > 0) res.isResultPage = true;
         // Empty result (e.g. raid boss already dead on join) renders a notice
         // instead of the standard result wrapper — detect it as a terminal state too.
@@ -1622,15 +1602,15 @@ class BattleHandler {
         const att = document.querySelector(selectors.attackButton);
         if (att && att.classList.contains("display-on")) res.isAttackOn = true;
 
-        const auto = document.querySelector(".btn-auto, .btn-full-auto");
+        const auto = document.querySelector(selectors.autoButtonAny);
         if (auto && auto.classList.contains("pushed")) res.isAutoOn = true;
 
         // 5. Popups
-        const pop = document.querySelector(".pop-show, .pop-usual");
+        const pop = document.querySelector(selectors.popupAny);
         if (pop && pop.offsetWidth > 0) res.isPopShow = true;
 
         // 6. Boss Death / Wipe DOM Falbacks
-        const bossDeath = document.querySelector(".prt-battle-boss.die");
+        const bossDeath = document.querySelector(selectors.bossDead);
         if (bossDeath) res.isBossDead = true;
 
         return res;

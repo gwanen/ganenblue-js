@@ -103,6 +103,52 @@ export function applyPerformanceOptions({ controller, logger, options = {} }) {
 }
 
 /**
+ * Checks the selectors that should exist on every screen, once per session.
+ *
+ * Most selectors are screen-specific and can only be judged from how often they
+ * are looked up and missed at runtime (see src/utils/selector-health.js). The
+ * handful under `health.always_present` in selectors.yaml are different: if one
+ * of those is gone the game UI has changed, and saying so once up front is
+ * cheaper than letting every lookup for it time out for the rest of the run.
+ *
+ * Fire-and-forget: a stale selector is worth a warning, never a failed start.
+ *
+ * @param {object} params
+ * @param {import('../core/page-controller.js').default} params.controller
+ * @param {import('winston').Logger} params.logger
+ * @returns {Promise<string[]>} The keys that did not match.
+ */
+export async function checkAlwaysPresentSelectors({ controller, logger }) {
+  const keys = config.selectors?.health?.always_present;
+  if (!Array.isArray(keys) || keys.length === 0) return [];
+
+  const missing = [];
+  for (const key of keys) {
+    let selector;
+    try {
+      selector = config.selector(key);
+    } catch (e) {
+      logger.warn(`[Selectors] ${e.message}`);
+      missing.push(key);
+      continue;
+    }
+    if (!(await controller.elementExists(selector, 3000))) {
+      missing.push(key);
+      logger.warn(
+        `[Selectors] ${key} (${selector}) is not on the page — the game UI may have changed`,
+      );
+    }
+  }
+
+  if (missing.length > 0) {
+    logger.warn("[Selectors] Update config/selectors.yaml if the game UI changed.");
+  } else {
+    logger.debug(`[Selectors] ${keys.length} always-present selector(s) OK`);
+  }
+  return missing;
+}
+
+/**
  * Handles a detached-frame error mid-cycle: a detached Frame is permanently
  * dead, so the controller is rebound to a brand new page before the caller
  * retries. Non-detach errors are left for the caller to handle.
@@ -213,7 +259,7 @@ export function parseRewardChests(bot, rewards) {
  * @returns {Promise<boolean>} true if a CAPTCHA was detected and the bot paused
  */
 export async function checkBattleCaptcha(bot) {
-  const selectors = config.selectors.battle;
+  const selectors = config.selectorGroup("battle");
   if (await bot.controller.elementExists(selectors.captchaPopup, 1000, true)) {
     const headerText = await bot.controller.getText(selectors.captchaHeader);
     if (headerText.includes("Access Verification")) {

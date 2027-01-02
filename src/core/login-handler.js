@@ -14,7 +14,7 @@ class LoginHandler {
     constructor(page, scopedLogger = null) {
         this.page = page;
         this.logger = scopedLogger || logger;
-        this.selectors = config.selectors.login;
+        this.selectors = config.selectorGroup('login');
         // Pointer position carried across the whole login flow. LoginHandler
         // deliberately has no PageController (that would start a second
         // NetworkListener on the same page), so it drives human-input directly.

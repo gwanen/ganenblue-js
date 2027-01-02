@@ -6,7 +6,7 @@ import { createScopedLogger } from "../utils/logger.js";
 import config from "../utils/config.js";
 import notifier from "../utils/notifier.js";
 import { isResultUrl, isRaidUrl } from "../utils/game-url.js";
-import { applyPerformanceOptions, computeRate, averageBattleTime, checkBattleCaptcha, parseRewardChests, recoverIfDetached, createPacer, pauseBetweenRuns } from "./bot-common.js";
+import { applyPerformanceOptions, checkAlwaysPresentSelectors, computeRate, averageBattleTime, checkBattleCaptcha, parseRewardChests, recoverIfDetached, createPacer, pauseBetweenRuns } from "./bot-common.js";
 
 /**
  * Orchestrates raid-specific bot logic, including list scanning, supporter selection,
@@ -28,7 +28,13 @@ class RaidBot {
         this.targetUser = options.targetUser || null;
         this.onBattleEnd = options.onBattleEnd || null;
         this.refreshOnStart = options.refreshOnStart !== undefined ? options.refreshOnStart : true;
-        this.selectors = config.selectors.raid;
+        // Selector groups come from config/selectors.yaml; nothing here holds a
+        // selector literal, so a game UI change is one YAML edit. Groups are
+        // handed whole to page.evaluate() — evaluated code runs in the page and
+        // cannot close over module scope.
+        this.selectors = config.selectorGroup("raid");
+        this.common = config.selectorGroup("common");
+        this.battleSelectors = config.selectorGroup("battle");
 
         this.battle = new BattleHandler(page, {
             fastRefresh: options.fastRefresh || false,
@@ -117,7 +123,7 @@ class RaidBot {
 
     // Dismiss any lingering error popups before navigating/reloading
     await this.controller
-      .clickSafe(".btn-usual-ok", {
+      .clickSafe(this.common.okButton, {
         silent: true,
         fast: true,
         timeout: config.get("timeouts.raid.element_click", 1000),
@@ -156,6 +162,11 @@ class RaidBot {
         this.blueChests = 0;
         this.goldBricks = 0;
         this.startTime = Date.now();
+
+    // One-shot drift check against the selectors that exist on every screen.
+    // Fire-and-forget: a stale selector is worth a warning, never a failed start.
+    checkAlwaysPresentSelectors({ controller: this.controller, logger: this.logger })
+      .catch(() => {});
 
     try {
         if (this.controller.network) {
@@ -375,7 +386,7 @@ class RaidBot {
 
     if (
       this.networkSupporterScreen ||
-      (await this.controller.elementExists(".prt-supporter-list", 100))
+      (await this.controller.elementExists(this.selectors.supporterList, 100))
     ) {
       this.logger.info(
         "[Raid] Already on supporter selection screen. Skipping search.",
@@ -434,7 +445,7 @@ class RaidBot {
       if (errorResult) {
         // Clear the error popup
         await this.controller
-          .clickSafe(".btn-usual-ok", {
+          .clickSafe(this.common.okButton, {
             fast: true,
             timeout: 1000,
             maxRetries: 1,
@@ -484,7 +495,7 @@ class RaidBot {
 
       if (this.targetUser) {
         // Switch to the event/guild tab if the button is present and active
-        const switchSelector = ".btn-switch-list.event.active";
+        const switchSelector = this.selectors.eventTabActive;
         if (await this.controller.elementExists(switchSelector, 300, true)) {
           this.logger.debug("[Raid] Switching to event tab for target scan...");
           // clickSafe instead of ElementHandle.click: the handle press is
@@ -498,11 +509,11 @@ class RaidBot {
         this.logger.info(`[Raid] Scanning for target: "${this.targetUser}"...`);
 
         const raidHandle = await this.controller.page.evaluateHandle(
-          (user, selector) => {
+          (user, selector, nameSelector) => {
             const raids = document.querySelectorAll(selector);
             const targetName = user.toLowerCase();
             for (const raid of raids) {
-              const nameEl = raid.querySelector(".txt-request-name");
+              const nameEl = raid.querySelector(nameSelector);
               if (
                 nameEl &&
                 nameEl.textContent.trim().toLowerCase().includes(targetName)
@@ -514,6 +525,7 @@ class RaidBot {
           },
           this.targetUser,
           raidSelector,
+          this.selectors.requestName,
         );
 
         const raidElement = raidHandle.asElement();
@@ -538,13 +550,13 @@ class RaidBot {
               const joinTimeout = config.get("timeouts.raid.join_race", 3000);
               const raceResult = await Promise.race([
                 this.controller
-                  .waitForElement(".prt-supporter-list", joinTimeout)
+                  .waitForElement(this.selectors.supporterList, joinTimeout)
                   .then((res) => (res ? "summon" : null)),
                 this.controller
-                  .waitForElement(".btn-usual-ok", joinTimeout)
+                  .waitForElement(this.common.okButton, joinTimeout)
                   .then((res) => (res ? "ok_btn" : null)),
                 this.controller
-                  .waitForElement(".cnt-raid", joinTimeout)
+                  .waitForElement(this.battleSelectors.battleScreen, joinTimeout)
                   .then((res) => (res ? "battle" : null)),
                 this.waitForRaidError(joinTimeout).then((res) =>
                   res ? "network_error" : null,
@@ -571,14 +583,13 @@ class RaidBot {
               }
 
               if (raceResult === "ok_btn") {
-                const isPopup = await this.controller.page.evaluate(() => {
-                  const btn = document.querySelector(".btn-usual-ok");
+                const isPopup = await this.controller.page.evaluate((sel) => {
+                  const btn = document.querySelector(sel.okButton);
                   return (
                     btn &&
-                    (btn.closest(".prt-popup-footer") ||
-                      btn.closest(".pop-usual"))
+                    (btn.closest(sel.popupFooter) || btn.closest(sel.popupBase))
                   );
-                });
+                }, this.common);
                 if (!isPopup) {
                   this.logger.info("[Raid] Join successful (State: ok_btn)");
                   return true;
@@ -620,17 +631,18 @@ class RaidBot {
           await this.refreshRaidSearch();
           // Wait up to 2s for the target to appear in the DOM before looping
           await this.controller.page.waitForFunction(
-            (user, selector) => {
+            (user, selector, nameSelector) => {
               const raids = document.querySelectorAll(selector);
               const targetName = user.toLowerCase();
               return Array.from(raids).some((raid) => {
-                const nameEl = raid.querySelector(".txt-request-name");
+                const nameEl = raid.querySelector(nameSelector);
                 return nameEl && nameEl.textContent.trim().toLowerCase().includes(targetName);
               });
             },
             { timeout: 2000, polling: 200 },
             this.targetUser,
             raidSelector,
+            this.selectors.requestName,
           ).catch(() => null); // timeout = not in list yet, continue loop
         }
       } else if (await this.controller.elementExists(raidSelector, 2000)) {
@@ -643,7 +655,7 @@ class RaidBot {
           const joinTimeout = config.get("timeouts.raid.join_race", 3000);
           const joinResult = await Promise.race([
             this.controller.page.waitForSelector(
-              ".prt-supporter-list, .btn-usual-ok",
+              this.selectors.supporterReady,
               { timeout: joinTimeout },
             ),
             this.waitForRaidError(joinTimeout).then((res) =>
@@ -665,7 +677,7 @@ class RaidBot {
           }
           if (joinResult) {
             const onSummon = await this.controller.elementExists(
-              ".prt-supporter-list",
+              this.selectors.supporterList,
               100,
             );
             if (onSummon) {
@@ -692,7 +704,7 @@ class RaidBot {
             const urlNow = this.controller.page.url();
             if (
               isRaidUrl(urlNow) ||
-              (await this.controller.elementExists(".prt-supporter-list", 200))
+              (await this.controller.elementExists(this.selectors.supporterList, 200))
             ) {
               this.logger.info("[Raid] Joined after popup confirmation");
               return true;
@@ -856,15 +868,15 @@ class RaidBot {
       }
 
       // Single batched DOM check — replaces 3 separate IPC calls per iteration
-      const state = await this.controller.page.evaluate(() => {
+      const state = await this.controller.page.evaluate((sel) => {
         const hash = window.location.hash;
-        const att = document.querySelector(".btn-attack-start");
+        const att = document.querySelector(sel.attackButton);
         if (hash.startsWith("#raid") || hash.startsWith("#raid_multi")) return "battle";
         if (att && (att.offsetWidth > 0 || att.classList.contains("display-on"))) return "battle";
-        if (document.querySelector(".prt-supporter-list")) return "supporter";
-        if (document.querySelector(".btn-usual-ok")) return "ok_btn";
+        if (document.querySelector(sel.supporterList)) return "supporter";
+        if (document.querySelector(sel.okButton)) return "ok_btn";
         return null;
-      }).catch(() => null);
+      }, { ...this.battleSelectors, ...this.selectors, ...this.common }).catch(() => null);
 
       if (state === "battle") {
         this.logger.info("[Raid] Transitioned to battle. Skipping summon search");
@@ -881,7 +893,7 @@ class RaidBot {
     }
 
     const okFound = await this.controller.elementExists(
-      ".btn-usual-ok",
+      this.common.okButton,
       100,
       true,
     );
@@ -893,7 +905,7 @@ class RaidBot {
       }
 
       this.logger.info("[Summon] Clicking start confirmation");
-      await this.controller.cachedClick(".btn-usual-ok", 15).catch(() => {
+      await this.controller.cachedClick(this.common.okButton, 15).catch(() => {
         this.logger.debug("[Wait] Confirmation popup vanished before click");
       });
       await sleep(50);
@@ -901,7 +913,7 @@ class RaidBot {
       return await this.validatePostClick();
     }
 
-    const summonSelector = ".prt-supporter-detail";
+    const summonSelector = this.selectors.supporterDetail;
     if (await this.controller.elementExists(summonSelector, 2500, true)) {
       this.logger.info("[Summon] Supporter selected");
 
@@ -921,20 +933,20 @@ class RaidBot {
         throw error;
       }
 
-      if (await this.controller.elementExists(".btn-usual-ok", 1500, true)) {
+      if (await this.controller.elementExists(this.common.okButton, 1500, true)) {
         this.logger.info("[Summon] Clicking start confirmation...");
 
         let clickSuccess = false;
         for (let i = 0; i < 3; i++) {
           try {
-            await this.controller.cachedClick(".btn-usual-ok", 15);
+            await this.controller.cachedClick(this.common.okButton, 15);
             clickSuccess = true;
           } catch (e) {
             this.logger.debug(`[Summon] Start-confirm click attempt ${i + 1} failed: ${e.message}`);
           }
 
           if (
-            !(await this.controller.elementExists(".btn-usual-ok", 200, true))
+            !(await this.controller.elementExists(this.common.okButton, 200, true))
           ) {
             clickSuccess = true;
             break;
@@ -949,12 +961,12 @@ class RaidBot {
         await sleep(50);
       } else {
         // Fallback: If cancel never appeared but OK is there (e.g. an error popup instead)
-        if (await this.controller.elementExists(".btn-usual-ok", 200, true)) {
+        if (await this.controller.elementExists(this.common.okButton, 200, true)) {
           this.logger.info(
             "[Wait] Only OK button found (no cancel). Clicking anyway",
           );
           await this.controller
-            .cachedClick(".btn-usual-ok", 15)
+            .cachedClick(this.common.okButton, 15)
             .catch(() => {});
           await sleep(50);
         }
@@ -963,7 +975,7 @@ class RaidBot {
       return await this.validatePostClick();
     }
 
-    const questSelectors = config.selectors.quest;
+    const questSelectors = config.selectorGroup("quest");
     const summonSelectors = [
       questSelectors.summonSlot1,
       questSelectors.summonSlot2,
@@ -976,8 +988,8 @@ class RaidBot {
         this.logger.info("[Summon] Supporter selected (fallback)");
         await sleep(200);
 
-        if (await this.controller.elementExists(".btn-usual-ok", 500, true)) {
-          await this.controller.cachedClick(".btn-usual-ok", 15).catch(() => {
+        if (await this.controller.elementExists(this.common.okButton, 500, true)) {
+          await this.controller.cachedClick(this.common.okButton, 15).catch(() => {
             this.logger.debug(
               "[Summon] Fallback confirmation vanished before click",
             );
@@ -1001,22 +1013,24 @@ class RaidBot {
     async validatePostClick() {
     if (await this.checkCaptcha()) return "captcha";
 
+    const questSel = config.selectorGroup("quest");
+
     // Check for Deck selection stuck popups
-    if (await this.controller.elementExists(".pop-deck.pop-show", 300, true)) {
+    if (await this.controller.elementExists(questSel.deckPopup, 300, true)) {
       this.logger.warn("[Summon] Stuck on Deck Popup. Clicking OK directly.");
-      await this.controller.clickSafe(".pop-deck.pop-show .btn-usual-ok", {
+      await this.controller.clickSafe(questSel.deckPopupOk, {
         silent: true,
       });
       await sleep(800);
     }
 
     // Check for Party Deck stuck (e.g., Quick Summon skip)
-    if (await this.controller.elementExists(".prt-deck", 100, true)) {
-      if (await this.controller.elementExists(".btn-usual-ok", 100, true)) {
+    if (await this.controller.elementExists(questSel.deckPanel, 100, true)) {
+      if (await this.controller.elementExists(this.common.okButton, 100, true)) {
         this.logger.warn(
           "[Summon] Stuck on Party screen. Clicking OK directly.",
         );
-        await this.controller.clickSafe(".btn-usual-ok", {
+        await this.controller.clickSafe(this.common.okButton, {
           fast: true,
           timeout: 1000,
           maxRetries: 1,
@@ -1026,10 +1040,10 @@ class RaidBot {
     }
 
     // Check for Warning Popups (e.g., "Elixirs can't be used")
-    if (await this.controller.elementExists(".pop-usual.pop-show", 100, true)) {
+    if (await this.controller.elementExists(this.common.popupVisible, 100, true)) {
       if (
         await this.controller.elementExists(
-          ".pop-usual.pop-show .btn-usual-ok",
+          this.common.popupVisibleOk,
           50,
           true,
         )
@@ -1037,7 +1051,7 @@ class RaidBot {
         this.logger.warn(
           "[Summon] Warning popup detected on Party screen. Clicking OK...",
         );
-        await this.controller.clickSafe(".pop-usual.pop-show .btn-usual-ok", {
+        await this.controller.clickSafe(this.common.popupVisibleOk, {
           fast: true,
           timeout: 1000,
           maxRetries: 1,
@@ -1054,13 +1068,13 @@ class RaidBot {
         // If we land on the full-page party selection screen, click the start button
         if (
           await this.controller.elementExists(
-            ".btn-usual-ok.se-quest-start",
+            this.common.questStartButton,
             100,
             true,
           )
         ) {
           this.logger.info("[Summon] Party screen confirmed. Clicking OK...");
-          await this.controller.clickSafe(".btn-usual-ok.se-quest-start", {
+          await this.controller.clickSafe(this.common.questStartButton, {
             fast: true,
           });
           await sleep(500);
@@ -1269,7 +1283,7 @@ class RaidBot {
 
     const currentUrl = this.controller.page.url();
     const isOnAssistPage = currentUrl.includes("#quest/assist");
-    const refreshBtn = ".btn-search-refresh";
+    const refreshBtn = this.selectors.searchRefresh;
     if (isOnAssistPage) {
       const hasRefreshBtn = await this.controller.elementExists(
         refreshBtn,
@@ -1283,8 +1297,7 @@ class RaidBot {
         await this.controller.clickSafe(refreshBtn);
         return true;
       }
-      const switchListBtn =
-        '.btn-switch-list.event.active[data-list-type="event"]';
+      const switchListBtn = this.selectors.eventTabActiveTyped;
       const hasSwitchListBtn = await this.controller.elementExists(
         switchListBtn,
         500,

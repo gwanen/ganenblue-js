@@ -3,6 +3,7 @@ import path from 'path';
 import yaml from 'js-yaml';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
+import selectorHealth from './selector-health.js';
 
 dotenv.config();
 
@@ -81,6 +82,61 @@ class Config {
         }
 
         return value ?? defaultValue;
+    }
+
+    /**
+     * Resolves a CSS selector from config/selectors.yaml by dot-notation key.
+     *
+     * Throws on an unknown key rather than returning undefined: a typo that
+     * resolves to undefined turns every lookup for it into a silent timeout,
+     * which is exactly the failure mode this file exists to prevent. Selectors
+     * live in one place so a game UI change is one YAML edit, not a hunt
+     * through the bot modules.
+     *
+     * @param {string} key - Dot-notation key, e.g. "battle.attackButton".
+     * @returns {string} The CSS selector.
+     * @throws {Error} If the key is missing or does not hold a string.
+     */
+    selector(key) {
+        const keys = key.split('.');
+        let value = this.selectors;
+
+        for (const k of keys) {
+            value = value?.[k];
+        }
+
+        if (typeof value !== 'string') {
+            throw new Error(`Unknown selector key: ${key} (add it to config/selectors.yaml)`);
+        }
+
+        selectorHealth.register(key, value);
+        return value;
+    }
+
+    /**
+     * Returns a whole selector group, for handing to page.evaluate() in one
+     * argument instead of threading selectors in one at a time.
+     *
+     * @param {string} key - Dot-notation group key, e.g. "battle".
+     * @returns {object} The group's selectors, frozen.
+     * @throws {Error} If the group is missing.
+     */
+    selectorGroup(key) {
+        const keys = key.split('.');
+        let value = this.selectors;
+
+        for (const k of keys) {
+            value = value?.[k];
+        }
+
+        if (!value || typeof value !== 'object') {
+            throw new Error(`Unknown selector group: ${key} (add it to config/selectors.yaml)`);
+        }
+
+        for (const [name, sel] of Object.entries(value)) {
+            if (typeof sel === 'string') selectorHealth.register(`${key}.${name}`, sel);
+        }
+        return value;
     }
 
     /**

@@ -4,6 +4,7 @@ import logger from "../utils/logger.js";
 import config from "../utils/config.js";
 import NetworkListener from "./network-listener.js";
 import memoryWatchdog from "../utils/memory-watchdog.js";
+import selectorHealth from "../utils/selector-health.js";
 
 /**
  * Orchestrates page interactions, navigation, and resource management.
@@ -655,8 +656,10 @@ class PageController {
   async waitForElement(selector, timeout = config.get("timeouts.element_wait", 10000)) {
     try {
       await this.page.waitForSelector(selector, { timeout, visible: true });
+      selectorHealth.record(selector, true);
       return true;
     } catch (error) {
+      selectorHealth.record(selector, false);
       this.logger.debug(`[Debug] Element not found: ${selector} (URL: ${this.page.url()})`);
       return false;
     }
@@ -668,8 +671,10 @@ class PageController {
   async elementExists(selector, timeout = 2000, visible = false) {
     try {
       await this.page.waitForSelector(selector, { timeout, visible });
+      selectorHealth.record(selector, true);
       return true;
     } catch {
+      selectorHealth.record(selector, false);
       return false;
     }
   }
@@ -767,7 +772,7 @@ class PageController {
 
     const success = await this.waitForSPAUpdate(Math.max(0, deadline - Date.now()));
     if (!success) {
-      const reloadBtn = ".btn-treasure-footer-reload";
+      const reloadBtn = config.selector("navigation.footerReload");
       if (await this.elementExists(reloadBtn, 100)) {
         this.logger.info("[Core] SPA transition seems stuck. Triggering footer reload...");
         await this.clickSafe(reloadBtn, { fast: true, silent: true }).catch(() => { });
@@ -802,7 +807,7 @@ class PageController {
   async reloadSoft(options = { fast: true }) {
     this.logger.info("[Core] Action: Soft Refresh (Footer button)");
     this.clearClickCache();
-    const reloadBtn = config.get("navigation.footerReload") || ".btn-treasure-footer-reload";
+    const reloadBtn = config.selector("navigation.footerReload");
 
     if (await this.elementExists(reloadBtn, 500, true)) {
       try {
@@ -836,11 +841,8 @@ class PageController {
       await sleep(150);
       await Promise.race([
         this.page.waitForFunction(
-          () => {
-            const loader =
-              document.querySelector("#loading") ||
-              document.querySelector(".loading-wrapper") ||
-              document.querySelector(".prt-loading");
+          (loadingSelector) => {
+            const loader = document.querySelector(loadingSelector);
             if (!loader) return true;
             const style = window.getComputedStyle(loader);
             return (
@@ -849,7 +851,8 @@ class PageController {
               style.opacity === "0"
             );
           },
-          { timeout }
+          { timeout },
+          config.selector("common.loadingAny")
         ),
         this.page.waitForNetworkIdle({ idleTime: 400, timeout }).catch(() => { })
       ]);
@@ -896,6 +899,7 @@ class PageController {
    * Cleanup controller resources.
    */
   async stop() {
+    selectorHealth.report(this.logger);
     memoryWatchdog.unregisterRenderer(this.profileId);
     if (this.network) {
       this.network.stop();

@@ -5,7 +5,7 @@ import { createScopedLogger } from "../utils/logger.js";
 import config from "../utils/config.js";
 import notifier from "../utils/notifier.js";
 import { isResultUrl, isRaidUrl, isBattleEndUrl } from "../utils/game-url.js";
-import { applyPerformanceOptions, computeRate, averageBattleTime, checkBattleCaptcha, recoverIfDetached, createPacer, pauseBetweenRuns } from "./bot-common.js";
+import { applyPerformanceOptions, checkAlwaysPresentSelectors, computeRate, averageBattleTime, checkBattleCaptcha, recoverIfDetached, createPacer, pauseBetweenRuns } from "./bot-common.js";
 
 /**
  * Orchestrates automated quest completion, including navigation, supporter selection,
@@ -24,7 +24,13 @@ class QuestBot {
         this.maxQuests = options.maxQuests || 0;
         this.battleMode = options.battleMode || "full_auto";
         this.onBattleEnd = options.onBattleEnd || null;
-        this.selectors = config.selectors.quest;
+        // Selector groups come from config/selectors.yaml; nothing here holds a
+        // selector literal, so a game UI change is one YAML edit. Groups are
+        // handed whole to page.evaluate() — evaluated code runs in the page and
+        // cannot close over module scope.
+        this.selectors = config.selectorGroup("quest");
+        this.common = config.selectorGroup("common");
+        this.battleSelectors = config.selectorGroup("battle");
 
         this.battle = new BattleHandler(page, {
             fastRefresh: options.fastRefresh || false,
@@ -86,6 +92,11 @@ class QuestBot {
     }
 
     this.logger.info("[Bot] Session started");
+
+    // One-shot drift check against the selectors that exist on every screen.
+    // Fire-and-forget: a stale selector is worth a warning, never a failed start.
+    checkAlwaysPresentSelectors({ controller: this.controller, logger: this.logger })
+      .catch(() => {});
 
     try {
       while (this.isRunning) {
@@ -195,21 +206,19 @@ class QuestBot {
       // Check if battle UI is present (attack button or auto button)
       // BUT exclude result page elements to avoid false positives
       const hasBattleUI = await this.controller.page
-        .evaluate(() => {
+        .evaluate((sel) => {
           // First check if we're on result page
-          const isResultPage = !!document.querySelector(
-            ".prt-result, #js-result, .cnt-result",
-          );
+          const isResultPage = !!document.querySelector(sel.resultAny);
           if (isResultPage) return false; // Don't fight on result page
 
-          const att = document.querySelector(".btn-attack-start");
-          const auto = document.querySelector(".btn-auto, .btn-full-auto");
+          const att = document.querySelector(sel.attackButton);
+          const auto = document.querySelector(sel.autoButtonAny);
           const attVisible =
             att &&
             (att.offsetWidth > 0 || att.classList.contains("display-on"));
           const autoVisible = auto && auto.offsetWidth > 0;
           return attVisible || autoVisible;
-        })
+        }, this.battleSelectors)
         .catch(() => false);
 
       if (hasBattleUI) {
@@ -230,11 +239,7 @@ class QuestBot {
 
       // No battle UI but we're in battle URL - check if it's a result page
       const isResultPage = await this.controller.page
-        .evaluate(() => {
-          return !!document.querySelector(
-            ".prt-result, #js-result, .cnt-result",
-          );
-        })
+        .evaluate((sel) => !!document.querySelector(sel), this.battleSelectors.resultAny)
         .catch(() => false);
 
       if (isResultPage) {
@@ -328,8 +333,8 @@ class QuestBot {
 
   async startReplicardBattle() {
     this.logger.info("[Replicard] Engaging target");
-    const monsterSelector = ".btn-monster.lis-monster";
-    const okButton = ".btn-usual-ok";
+    const monsterSelector = this.selectors.monsterEntry;
+    const okButton = this.common.okButton;
 
     // Case 1: On map, look for target monster
     if (await this.controller.elementExists(monsterSelector, 500)) {
@@ -348,9 +353,10 @@ class QuestBot {
     }
 
     // Case 2: Already on supporter/deck selection (direct link/bookmark)
-    const isEngagementScreen = await this.controller.page.evaluate(() => {
-      return !!document.querySelector(".prt-supporter-list, .btn-usual-ok, .se-quest-start");
-    }).catch(() => false);
+    const isEngagementScreen = await this.controller.page.evaluate(
+      (sel) => !!document.querySelector(sel),
+      this.selectors.supporterReady,
+    ).catch(() => false);
 
     if (isEngagementScreen) {
       this.logger.info("[Replicard] Engagement screen detected");
@@ -431,19 +437,19 @@ class QuestBot {
       }),
       // 2. Reactive DOM Signal (List or OK button)
       this.controller.waitForElement(
-        ".prt-supporter-list, .btn-usual-ok, .se-quest-start",
+        this.selectors.supporterReady,
         timeout,
       ).then((found) => (found ? { type: "dom" } : { type: "timeout" })),
       // 3. State Polling (isRaid, isResult, isParty) - Slowest fallback
       (async () => {
         while (Date.now() - startTime < timeout) {
           const state = await this.controller.page
-            .evaluate(() => {
+            .evaluate((sel) => {
               const hash = window.location.hash;
               const href = window.location.href;
-              const ok = document.querySelector(".btn-usual-ok");
+              const ok = document.querySelector(sel.startQuestButton);
               return {
-                listFound: !!document.querySelector(".prt-supporter-list"),
+                listFound: !!document.querySelector(sel.supporterList),
                 okFound: !!ok && ok.offsetHeight > 0,
                 isRaid: !!hash.match(/#(?:raid|raid_multi)(?:\/|$)/),
                 isResult:
@@ -451,7 +457,7 @@ class QuestBot {
                   href.includes("/result/content/index/") ||
                   href.includes("/result_multi/content/index/"),
               };
-            })
+            }, this.selectors)
             .catch(() => ({}));
 
           if (state.isRaid) return { type: "raid" };
@@ -474,7 +480,7 @@ class QuestBot {
       return "success";
     }
 
-    const okFound = await this.controller.elementExists(".btn-usual-ok", 100, true);
+    const okFound = await this.controller.elementExists(this.common.okButton, 100, true);
     if (okFound) {
       const error = await this.battle.checkEarlyBattleEndPopup(true);
       if (error) {
@@ -484,7 +490,7 @@ class QuestBot {
 
       this.logger.info("[Summon] Clicking start confirmation");
       this.controller.clearClickCache();
-      await this.controller.cachedClick(".btn-usual-ok", 15).catch(() => {
+      await this.controller.cachedClick(this.common.okButton, 15).catch(() => {
         this.logger.debug("[Wait] Confirmation popup vanished before click");
       });
       await sleep(50);
@@ -492,7 +498,7 @@ class QuestBot {
       return await this.validatePostClick();
     }
 
-    const summonSelector = ".prt-supporter-detail";
+    const summonSelector = this.selectors.supporterDetail;
     if (await this.controller.elementExists(summonSelector, 2500, true)) {
       this.logger.info("[Summon] Supporter selected");
 
@@ -504,20 +510,20 @@ class QuestBot {
         throw error;
       }
 
-      if (await this.controller.elementExists(".btn-usual-ok", 1500, true)) {
+      if (await this.controller.elementExists(this.common.okButton, 1500, true)) {
         this.logger.info("[Summon] Confirming selection...");
 
         let clickSuccess = false;
         for (let i = 0; i < 3; i++) {
           try {
             this.controller.clearClickCache();
-            await this.controller.cachedClick(".btn-usual-ok", 15);
+            await this.controller.cachedClick(this.common.okButton, 15);
             clickSuccess = true;
           } catch (e) {
             this.logger.debug(`[Summon] Confirm click attempt ${i + 1} failed: ${e.message}`);
           }
 
-          if (!(await this.controller.elementExists(".btn-usual-ok", 200, true))) {
+          if (!(await this.controller.elementExists(this.common.okButton, 200, true))) {
             clickSuccess = true;
             break;
           }
@@ -532,7 +538,7 @@ class QuestBot {
       return await this.validatePostClick();
     }
 
-    const questSelectors = config.selectors.quest;
+    const questSelectors = this.selectors;
     const summonSelectors = [
       questSelectors.summonSlot1,
       questSelectors.summonSlot2,
@@ -545,9 +551,9 @@ class QuestBot {
         this.logger.info("[Summon] Supporter selected (fallback)");
         await sleep(200);
 
-        if (await this.controller.elementExists(".btn-usual-ok", 500, true)) {
+        if (await this.controller.elementExists(this.common.okButton, 500, true)) {
           this.controller.clearClickCache();
-          await this.controller.cachedClick(".btn-usual-ok", 15).catch(() => {});
+          await this.controller.cachedClick(this.common.okButton, 15).catch(() => {});
           await sleep(50);
           return await this.validatePostClick();
         }
@@ -571,20 +577,19 @@ class QuestBot {
 
     // Consolidate popup checks into single evaluate
     const popupState = await this.controller.page
-      .evaluate(() => {
+      .evaluate((sel) => {
         const results = {};
-        if (document.querySelector(".pop-deck.pop-show")) results.deck = true;
-        if (document.querySelector(".prt-deck")) results.party = true;
-        if (document.querySelector(".btn-usual-ok")) results.ok = true;
-        if (document.querySelector(".pop-usual.pop-show"))
-          results.warning = true;
+        if (document.querySelector(sel.deckPopup)) results.deck = true;
+        if (document.querySelector(sel.deckPanel)) results.party = true;
+        if (document.querySelector(sel.okButton)) results.ok = true;
+        if (document.querySelector(sel.popupVisible)) results.warning = true;
         return results;
-      })
+      }, { ...this.selectors, ...this.common })
       .catch(() => ({}));
 
     if (popupState.deck) {
       this.logger.warn("[Warn] Quest: Deck selection popup detected");
-      await this.controller.clickSafe(".pop-deck.pop-show .btn-usual-ok", {
+      await this.controller.clickSafe(this.selectors.deckPopupOk, {
         silent: true,
       });
       await sleep(50);
@@ -592,7 +597,7 @@ class QuestBot {
       this.logger.warn(
         "[Summon] Party selection popup detected. Dismissing...",
       );
-      await this.controller.clickSafe(".btn-usual-ok", {
+      await this.controller.clickSafe(this.common.okButton, {
         fast: true,
         timeout: 1000,
         maxRetries: 1,
@@ -600,7 +605,7 @@ class QuestBot {
       await sleep(50);
     } else if (popupState.warning && popupState.ok) {
       this.logger.warn("[Summon] Warning popup detected. Dismissing...");
-      await this.controller.clickSafe(".btn-usual-ok", {
+      await this.controller.clickSafe(this.common.okButton, {
         fast: true,
         timeout: 1000,
         maxRetries: 1,
@@ -619,7 +624,7 @@ class QuestBot {
 
       // URL-only state check — no DOM result detection to avoid stale element false positives
       const state = await this.controller.page
-        .evaluate(() => {
+        .evaluate((sel) => {
           const hash = window.location.hash;
           const url = window.location.href;
           return {
@@ -629,9 +634,9 @@ class QuestBot {
               url.includes("/result/content/index/") ||
               url.includes("/result_multi/content/index/"),
             isParty: url.includes("supporter_raid"),
-            startBtn: !!document.querySelector(".btn-usual-ok.se-quest-start"),
+            startBtn: !!document.querySelector(sel),
           };
-        })
+        }, this.common.questStartButton)
         .catch(() => ({}));
 
       if (state.isRaid) {
@@ -680,7 +685,7 @@ class QuestBot {
 
       if (state.isParty && state.startBtn) {
         this.logger.info("[Quest] Party configuration confirmed");
-        await this.controller.cachedClick(".btn-usual-ok.se-quest-start", 0);
+        await this.controller.cachedClick(this.common.questStartButton, 0);
       }
 
       await sleep(50);
@@ -688,13 +693,13 @@ class QuestBot {
 
     // Final logout check
     const isLoggedOut = await this.controller.page
-      .evaluate(() => {
-        const hasLogin = !!document.querySelector("#login-auth");
+      .evaluate((loginSel) => {
+        const hasLogin = !!document.querySelector(loginSel);
         const isHome =
           window.location.href.includes("#mypage") ||
           window.location.href.includes("#top");
         return hasLogin || isHome;
-      })
+      }, config.selector("login.loginButton"))
       .catch(() => false);
 
     if (isLoggedOut) {
@@ -717,7 +722,7 @@ class QuestBot {
   async clearPendingBattles() {
     const unclaimedUrl =
       "https://game.granbluefantasy.jp/#quest/assist/unclaimed/0/0";
-    const entrySelector = config.selectors.raid.unclaimedRaidEntry;
+    const entrySelector = config.selector("raid.unclaimedRaidEntry");
 
     this.logger.info("[System] Clearing pending battles");
 

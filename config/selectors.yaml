@@ -1,5 +1,34 @@
 # CSS Selectors for GBF
-# Update these if game UI changes
+#
+# Every DOM selector the bot uses lives here. Nothing in src/ should carry a
+# selector literal: a game UI update then means editing this file, not hunting
+# string literals across five bot modules.
+#
+# Reach them with config.selector('battle.attackButton') (throws on an unknown
+# key, so a typo fails at the call instead of silently matching nothing) or
+# config.selectorGroup('battle') for a whole group to hand to page.evaluate().
+#
+# Keys under `health.always_present` are checked once after the game loads;
+# see src/utils/selector-health.js.
+
+common:
+  okButton: '.btn-usual-ok'
+  cancelButton: '.btn-usual-cancel'
+  closeButton: '.btn-usual-close'
+  nextButton: '.btn-usual-next'
+  questStartButton: '.btn-usual-ok.se-quest-start'
+  popupBody: '.txt-popup-body'
+  popupBodyAlt: '.prt-popup-body'
+  popupBodyAny: '#popup-body, .txt-popup-body, .prt-popup-body'
+  popupFooter: '.prt-popup-footer'
+  popupFooterOk: '.prt-popup-footer .btn-usual-ok'
+  popupBase: '.pop-usual'
+  popupVisible: '.pop-usual.pop-show'
+  popupVisibleOk: '.pop-usual.pop-show .btn-usual-ok'
+  popupAny: '.pop-show, .pop-usual'
+  errorPopup: '.pop-usual.common-pop-error.pop-show'
+  errorPopupBody: '.pop-usual.common-pop-error.pop-show .txt-popup-body'
+  loadingAny: '#loading, .loading-wrapper, .prt-loading'
 
 quest:
   summonScreen: '.prt-supporter-list'
@@ -7,23 +36,56 @@ quest:
   summonSlot2: '.lis-supporter:nth-child(2) .btn-supporter-use'
   summonSlot3: '.lis-supporter:nth-child(3) .btn-supporter-use'
   startQuestButton: '.btn-usual-ok'
+  supporterList: '.prt-supporter-list'
+  supporterDetail: '.prt-supporter-detail'
+  supporterReady: '.prt-supporter-list, .btn-usual-ok, .se-quest-start'
+  monsterEntry: '.btn-monster.lis-monster'
+  deckPopup: '.pop-deck.pop-show'
+  deckPopupOk: '.pop-deck.pop-show .btn-usual-ok'
+  deckPanel: '.prt-deck'
 
 battle:
   battleScreen: '.cnt-raid'
   attackButton: '.btn-attack-start'
+  attackButtonReady: '.btn-attack-start.display-on'
   fullAutoButton: '.btn-auto'
   autoButton: '.btn-auto'
+  autoButtonAny: '.btn-auto, .btn-full-auto'
+  autoSettingPanel: '.prt-auto-setting'
+  readyAutoButton: '.btn-ready-auto'
+  startDirection: '.prt-start-direction'
   skillRail: '.prt-ability-rail-overlayer' # Added for FA detection
   attackCancel: '.btn-attack-cancel'
   captchaPopup: '.pop-usual.common-pop-error.pop-show'
   captchaHeader: '.prt-popup-header'
+  errorPopup: '.pop-usual.common-pop-error.pop-show'
+  errorPopupBody: '.pop-usual.common-pop-error.pop-show .txt-popup-body'
   turnCounter: '#js-turn-num-count'
   turnDigits: '#js-turn-num-count > div'
+  turnInfoAny: '.prt-turn-info, #js-turn-num, #js-turn-num-count'
   resultScreen: '.prt-result'
+  resultBasic: '.prt-result, .cnt-result'
+  resultAny: '.prt-result, #js-result, .cnt-result'
+  resultAnyWithHead: '.prt-result, #js-result, .cnt-result, .prt-result-head'
+  resultOrCheer: '.prt-result, #js-result, .pop-cheer, .btn-cheer'
+  resultOrPopup: '.prt-result, #js-result, .pop-result-assist-raid.pop-show, .pop-usual.pop-show'
   okButton: '.pop-usual.pop-exp.pop-show .btn-usual-ok'
   emptyResultNotice: '.txt-empty-notice'
   nextButton: '.btn-usual-next'
   closeButton: '.btn-usual-close'
+  # Wipe / cheer / rematch-failed / elixir prompts: all mean the battle is over
+  # for this bot even though no result screen was reached.
+  cheerPopup: '.pop-cheer.pop-show, .btn-cheer, .btn-salute'
+  rematchFailPopup: '.pop-rematch-fail.pop-show'
+  elixirPopup: '.pop-use-elixir, .img-elixir'
+  salutePopupButtons: '.pop-salute.pop-show .btn-usual-ok, .pop-salute.pop-show .btn-usual-cancel, .pop-cheer.pop-show .btn-usual-ok, .pop-cheer.pop-show .btn-usual-cancel'
+  assistRaidResult: '.pop-result-assist-raid.pop-show'
+  # Any of these on screen means the battle UI is still live.
+  battleUiAny: '.btn-attack-start, .btn-auto, .btn-usual-cancel'
+  honorRow: '.lis-user.guild-member'
+  honorPoint: '.txt-point'
+  totalHonor: '.prt-total-honor'
+  bossDead: '.prt-battle-boss.die'
 
 raid:
   raidBackupUrl: 'https://game.granbluefantasy.jp/#quest/assist'
@@ -38,12 +100,46 @@ raid:
   raidEndedOkButton: '.pop-result-assist-raid.pop-show .btn-usual-ok'
   maxRaidsPopup: '.common-pop-error'
   maxRaidsOkButton: '.common-pop-error .btn-usual-ok'
+  searchRefresh: '.btn-search-refresh'
+  requestName: '.txt-request-name'
+  eventTabActive: '.btn-switch-list.event.active'
+  eventTabActiveTyped: '.btn-switch-list.event.active[data-list-type="event"]'
+  supporterList: '.prt-supporter-list'
+  supporterDetail: '.prt-supporter-detail'
+  supporterReady: '.prt-supporter-list, .btn-usual-ok'
+
+daily:
+  startButton: '.btn-usual-ok.se-quest-start'
+  fallbackButton: '.btn-usual-ok'
+  # Error-only popups (failed quest start, quest unavailable, CAPTCHA). Kept
+  # narrow so the ordinary quest-start confirmation is never mistaken for a
+  # failure. A failed skip renders e.g. "Error Code: B-001-04930 / Network
+  # Error" here, and the page only recovers once its OK button is clicked.
+  errorPopup: '.common-pop-error.pop-show, .pop-usual.pop-error.pop-show'
+  errorPopupOk: '.common-pop-error.pop-show .btn-usual-ok, .pop-usual.pop-error.pop-show .btn-usual-ok'
+  errorPopupBody: '.common-pop-error.pop-show .txt-popup-body, .pop-usual.pop-error.pop-show .txt-popup-body'
+  proListButton: '.btn-pro-list'
+  proListPopup: '.pop-pro-quest-list.pop-show'
+  proListClose: '.pop-pro-quest-list.pop-show .btn-usual-close'
+  # All three tabs (normal/high/extra) are rendered at once; only one
+  # `.prt-stage-quest` is `active`, so every banner is readable without
+  # clicking through the tabs.
+  proListBanner: '.prt-quest-banner[data-quest-id]'
+  bannerQuestButton: '.btn-set-quest'
+  bannerSpentMask: '.onm-banner-mask'
 
 auto_quest:
   sceneSkip: '.btn-scene-skip'              # Story scene skip (rendered in front of skip)
   skip: '.btn-skip[style*="opacity: 1"]'    # Skip button, active only when opacity is 1
   questContinue: '.btn-quest-continue'      # "Play" — advance to next quest
   questConfirmOk: '.pop-continue-quest-comfirm.pop-show .btn-usual-ok'  # "Continue story?" confirm OK
+
+skip:
+  retryButton: '.btn-retry.cnt-quest'
+  nextButton: '.btn-usual-next'
+  popupFooterOk: '.prt-popup-footer .btn-usual-ok'
+  animParts: '.onm-anim-parts'
+  eventItemOk: '.pop-usual.pop-event-item.pop-show .btn-usual-ok'
 
 replicard:
   nodeMap: '.prt-replicard-map'
@@ -59,6 +155,13 @@ login:
   passwordField: '#subject-password'
   submitButton: '#login'
   closeButton: '.btn-inner.w-btn-m'
- 
+
 navigation:
   footerReload: '.btn-treasure-footer-reload'
+
+# Checked once per session, after the game page has loaded (mypage). These are
+# the selectors that exist on every screen; the rest are screen-specific and
+# can only be judged from how often they are looked up and missed at runtime.
+health:
+  always_present:
+    - navigation.footerReload

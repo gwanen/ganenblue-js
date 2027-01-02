@@ -24,7 +24,7 @@ class AutoQuestBot {
         this.controller = new PageController(page, this.logger, this.profileId);
         this.onBattleEnd = options.onBattleEnd || null;
 
-        this.selectors = config.selectors.auto_quest;
+        this.selectors = config.selectorGroup("auto_quest");
         this.pollInterval = config.get('timeouts.auto_quest_poll', 1000);
 
         this.questsCompleted = 0; // quest-continue clicks (one per quest advanced)

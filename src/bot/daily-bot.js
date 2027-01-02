@@ -5,21 +5,22 @@ import config from "../utils/config.js";
 import notifier from "../utils/notifier.js";
 import {
   applyPerformanceOptions,
+  checkAlwaysPresentSelectors,
   computeRate,
   checkBattleCaptcha,
   parseRewardChests,
   recoverIfDetached,
 } from "./bot-common.js";
 
-const START_BUTTON = ".btn-usual-ok.se-quest-start";
-const FALLBACK_BUTTON = ".btn-usual-ok";
-// Error-only popups (failed quest start, quest unavailable, CAPTCHA). Kept
-// narrow so the ordinary quest-start confirmation is never mistaken for a
-// failure. A failed skip renders e.g. "Error Code: B-001-04930 / Network Error"
-// here, and the page only recovers once its OK button is clicked.
-const ERROR_POPUP = ".common-pop-error.pop-show, .pop-usual.pop-error.pop-show";
-const ERROR_POPUP_OK = ".common-pop-error.pop-show .btn-usual-ok, .pop-usual.pop-error.pop-show .btn-usual-ok";
-const ERROR_POPUP_BODY = ".common-pop-error.pop-show .txt-popup-body, .pop-usual.pop-error.pop-show .txt-popup-body";
+// Selectors live in config/selectors.yaml so a game UI change is one YAML edit
+// rather than a hunt through the bot modules; see src/utils/selector-health.js
+// for how drift is detected at runtime.
+const S = config.selectorGroup("daily");
+const START_BUTTON = S.startButton;
+const FALLBACK_BUTTON = S.fallbackButton;
+const ERROR_POPUP = S.errorPopup;
+const ERROR_POPUP_OK = S.errorPopupOk;
+const ERROR_POPUP_BODY = S.errorPopupBody;
 // The skip response normally lands well inside a second; hold off on popup
 // polling so a leftover popup from the previous cycle cannot win the race.
 const POPUP_POLL_DELAY = 1000;
@@ -29,13 +30,10 @@ const POPUP_POLL_DELAY = 1000;
 // spent today, so reading it once up front is cheaper (and quieter) than
 // learning the same thing from a rejected skip per quest.
 const PRO_LIST_URL = "https://game.granbluefantasy.jp/#quest/extra";
-const PRO_LIST_BUTTON = ".btn-pro-list";
-const PRO_LIST_POPUP = ".pop-pro-quest-list.pop-show";
-const PRO_LIST_CLOSE = ".pop-pro-quest-list.pop-show .btn-usual-close";
-// All three tabs (normal/high/extra) are rendered at once; only one
-// `.prt-stage-quest` is `active`, so every banner is readable without clicking
-// through the tabs.
-const PRO_LIST_BANNER = ".prt-quest-banner[data-quest-id]";
+const PRO_LIST_BUTTON = S.proListButton;
+const PRO_LIST_POPUP = S.proListPopup;
+const PRO_LIST_CLOSE = S.proListClose;
+const PRO_LIST_BANNER = S.proListBanner;
 
 /**
  * Filters the configured daily quest list down to the ones that should run.
@@ -236,7 +234,12 @@ class DailyBot {
     this.startTime = null;
     this.currentQuest = null;
     this.lastSkipTime = 0;
-    this.results = new Map(); // quest id -> { name, completed, failed, reason }
+    this.results = new Map();
+
+    // One-shot drift check against the selectors that exist on every screen.
+    // Fire-and-forget: a stale selector is worth a warning, never a failed start.
+    checkAlwaysPresentSelectors({ controller: this.controller, logger: this.logger })
+      .catch(() => {}); // quest id -> { name, completed, failed, reason }
     // game quest id -> skips left today, from /rest/quest/skip_quest_list.
     // Empty until the preflight check runs (and stays empty when it is off).
     this.skipsLeft = new Map();
@@ -421,7 +424,7 @@ class DailyBot {
     if (listed && Array.isArray(listed.quests) && listed.quests.length > 0) {
       states = classifySkipQuestList(listed.quests);
     } else if (popupOpen) {
-      const rows = await this.controller.page.evaluate((sel) => {
+      const rows = await this.controller.page.evaluate((sel, questBtnSel, maskSel) => {
         const num = (el, attr) => {
           const raw = el && el.getAttribute(attr);
           if (raw === null || raw === undefined || raw === "") return null;
@@ -429,8 +432,8 @@ class DailyBot {
           return Number.isFinite(n) ? n : null;
         };
         return Array.from(document.querySelectorAll(sel)).map((el) => {
-          const btn = el.querySelector(".btn-set-quest");
-          const mask = el.querySelector(".onm-banner-mask");
+          const btn = el.querySelector(questBtnSel);
+          const mask = el.querySelector(maskSel);
           return {
             questId: el.getAttribute("data-quest-id") || "",
             name: el.getAttribute("data-chapter-name") || "",
@@ -443,7 +446,7 @@ class DailyBot {
             max: num(btn, "data-max-limited-count"),
           };
         });
-      }, PRO_LIST_BANNER);
+      }, PRO_LIST_BANNER, S.bannerQuestButton, S.bannerSpentMask);
       states = classifyProQuestRows(rows);
       this.logger.info("[Daily] Skip list XHR missed — using the popup markup");
     }

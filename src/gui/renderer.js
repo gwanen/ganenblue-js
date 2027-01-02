@@ -221,6 +221,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     setupGlobalListeners();
+    setSingleProfile(true);
 
     // Initialize per-profile log containers after DOM is ready
     dom.global.logContainers.p1 = document.getElementById('log-container-p1');
@@ -691,6 +692,30 @@ function setLogsVisible(visible) {
     if (visible && window.applyLogsHeight) window.applyLogsHeight();
 }
 
+// Single-profile is the startup view: most runs use p1 only, and the dual
+// layout at 520px wastes half the window on an idle column. `resize` is false
+// on the initial call so the window keeps whatever size it was restored at.
+//
+// Column count lives in the `single-profile` class, not an inline style — an
+// inline value would beat the narrow-window media query.
+function setSingleProfile(single, resize = false) {
+    const splitView = document.querySelector('.split-view');
+    const colP2 = document.getElementById('col-p2');
+    const title = document.querySelector('.header h1');
+    if (!splitView || !colP2) return;
+
+    colP2.style.display = single ? 'none' : 'flex';
+    splitView.classList.toggle('single-profile', single);
+    if (title) title.style.display = single ? 'none' : 'block';
+
+    if (dom.global.btnToggleP2) {
+        dom.global.btnToggleP2.textContent = '👁️';
+        dom.global.btnToggleP2.title = single ? 'Show Profile 2' : 'Hide Profile 2';
+    }
+
+    if (resize) window.electronAPI.resizeWindow(single ? 280 : 520, null);
+}
+
 function setupGlobalListeners() {
     dom.global.btnShowLogs.addEventListener('click', () => {
         setLogsVisible(dom.global.logsPanel.classList.contains('hidden'));
@@ -712,30 +737,8 @@ function setupGlobalListeners() {
     // Hide/Show P2
     if (dom.global.btnToggleP2) {
         dom.global.btnToggleP2.addEventListener('click', () => {
-            const splitView = document.querySelector('.split-view');
-            const colP2 = document.getElementById('col-p2');
-
-            // Column count lives in the `single-profile` class, not an inline
-            // style — an inline value would beat the narrow-window media query.
-            if (colP2.style.display === 'none') {
-                // Show Dual
-                colP2.style.display = 'flex';
-                splitView.classList.remove('single-profile');
-                dom.global.btnToggleP2.textContent = '👁️'; // Keep eye icon
-                dom.global.btnToggleP2.title = 'Hide Profile 2';
-                // Show Title
-                document.querySelector('.header h1').style.display = 'block';
-                window.electronAPI.resizeWindow(520, null);
-            } else {
-                // Hide Single
-                colP2.style.display = 'none';
-                splitView.classList.add('single-profile');
-                dom.global.btnToggleP2.textContent = '👁️'; // Keep eye icon
-                dom.global.btnToggleP2.title = 'Show Profile 2';
-                // Hide Title
-                document.querySelector('.header h1').style.display = 'none';
-                window.electronAPI.resizeWindow(280, null);
-            }
+            const single = document.getElementById('col-p2').style.display === 'none';
+            setSingleProfile(!single, true);
         });
     }
 
